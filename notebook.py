@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from spec import validate
@@ -35,10 +36,12 @@ Rules:
 
 def ask_llm(prompt):
     """The only place that calls the LLM. Add an API-key path here later."""
-    proc = subprocess.run(
-        ["claude", "-p", prompt, "--output-format", "json", "--model", "sonnet"],
-        capture_output=True, text=True, encoding="utf-8", timeout=300,
-    )
+    # Prompt on stdin (argv would overflow on long transcripts); empty cwd, built-in tools off and MCP servers not loaded, so Claude cannot read the notes.
+    with tempfile.TemporaryDirectory() as empty:
+        proc = subprocess.run(
+            ["claude", "-p", "--output-format", "json", "--model", "sonnet", "--strict-mcp-config", "--tools", ""],
+            input=prompt, cwd=empty, capture_output=True, text=True, encoding="utf-8", timeout=300,
+        )
     if proc.returncode != 0:
         raise RuntimeError("claude exited %d: %s" % (proc.returncode, proc.stderr.strip()[:500]))
     return json.loads(proc.stdout)["result"]

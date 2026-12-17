@@ -1,0 +1,43 @@
+# Lemma sync: fills pending notes in classes/<class>/lemma/*.json with Claude, then commits them.
+#
+# Setup: copy this file to .github/workflows/lemma.yml in the PRIVATE notes repo.
+# Needs the CLAUDE_CODE_OAUTH_TOKEN secret in that repo (from `claude setup-token`,
+# the same token Brain's workflow uses). Only the generate step gets the token.
+name: lemma
+on:
+  push:
+    branches: [main]
+    paths: ["classes/*/lemma/*.json", "!classes/*/lemma/*.ink.json"]
+  workflow_dispatch:
+concurrency: { group: lemma, cancel-in-progress: false }
+permissions: { contents: write }
+jobs:
+  lemma:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main }
+      - uses: actions/checkout@v4
+        with:
+          repository: 7shep/lemma
+          path: .lemma
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: find
+        run: python .lemma/lemma_action.py . --pending
+      - if: steps.find.outputs.has_pending == 'true'
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          npm install -g -q @anthropic-ai/claude-code
+          python .lemma/lemma_action.py .
+      - name: commit
+        run: |
+          git config user.name "lemma-bot"
+          git config user.email "lemma-bot@users.noreply.github.com"
+          git add -A -- classes ':!classes/*/lemma/*.ink.json'
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -q -m "lemma: write notes"
+          for i in 1 2 3; do git push -q && exit 0; git pull -q --rebase || { git rebase --abort; exit 1; }; done
+          exit 1

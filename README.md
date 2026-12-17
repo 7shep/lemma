@@ -36,6 +36,26 @@ Both write `out/<input-stem>.html` and print its absolute path. Open that file i
 - `tests/`: unit tests
 - `eval/assumption_test.py`: the 10-case check that Claude picks the right widget and numbers from short snippets (`py eval/assumption_test.py`, scored 10/10 on 2026-12-17; uses your subscription)
 
+## Web app and sync
+
+The web app stores notes in your private notes repo. The browser writes a pending note; a GitHub Action in that repo fills it in with Claude.
+
+- `classes/<class>/lemma/<slug>.json`: the note (`status` is `pending`, `done` or `failed`). The browser writes the pending stub.
+- `classes/<class>/lemma/<slug>.ink.json`: the ink. Lemma owns it; the action never reads or touches it.
+- `classes/<class>/lemma/<slug>.md`: the note as Markdown for Brain, written on success.
+
+`docs/lemma-workflow.yml` is the template for the notes repo's `.github/workflows/lemma.yml`. It needs the `CLAUDE_CODE_OAUTH_TOKEN` secret (from `claude setup-token`).
+
+`lemma_action.py` does the work and can run locally:
+
+```
+py lemma_action.py <notes_root> --pending                # count pending notes
+py lemma_action.py <notes_root>                          # fill them in with claude
+py lemma_action.py <notes_root> --response <file.json>   # offline, with a saved reply
+```
+
+`ask_llm()` runs `claude` with the prompt on stdin, from an empty temporary directory, with built-in tools disabled and MCP servers not loaded (`--strict-mcp-config`).
+
 ## Tests
 
 ```
