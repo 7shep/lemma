@@ -1,4 +1,4 @@
-"""Assumption test: can Claude (via `claude -p`, Alex's subscription) map lecture text to the right widget spec?"""
+"""Assumption test: can Claude (via `claude -p`, your Claude subscription) map lecture text to the right widget spec?"""
 import json, re, subprocess
 from concurrent.futures import ThreadPoolExecutor
 
