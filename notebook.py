@@ -1,4 +1,4 @@
-"""STEM Notebook CLI: lecture text -> one static HTML page of notes with interactive widgets.
+"""Lemma CLI: lecture text -> one static HTML page of notes with interactive widgets.
 
 Usage:
   py notebook.py <input.txt>                       # calls `claude -p` (Claude subscription)

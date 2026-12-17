@@ -1,4 +1,4 @@
-# STEM Notebook
+# Lemma
 
 Give it a topic or a lecture transcript, get back one static HTML page of notes written the way a strong student would take them: formulas in KaTeX, intuition, a worked example, common mistakes. Where a diagram helps, the page includes an interactive widget (first one: a vector projection you can drag).
 
