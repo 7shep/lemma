@@ -1,0 +1,77 @@
+/* Plain, light notes page. No build step. */
+:root {
+  --ink: #1d232b;
+  --muted: #5b6573;
+  --paper: #ffffff;
+  --rule: #e3e7ec;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 16px;
+  background: #f6f7f9;
+  color: var(--ink);
+  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+.notes {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 24px 20px 40px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+}
+
+h1 { font-size: 1.8rem; margin: 0 0 16px; line-height: 1.25; }
+h2 { font-size: 1.3rem; margin: 32px 0 8px; padding-top: 16px; border-top: 1px solid var(--rule); }
+h3, h4, h5, h6 { font-size: 1.05rem; margin: 20px 0 6px; }
+
+p, ul { margin: 0 0 12px; }
+ul { padding-left: 22px; }
+li { margin-bottom: 4px; }
+code {
+  font: 0.9em ui-monospace, Consolas, monospace;
+  background: #f0f2f5;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.math-block {
+  overflow-x: auto;
+  white-space: pre-wrap;
+  margin: 12px 0;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+/* Interactive widget */
+.widget {
+  margin: 16px 0;
+  padding: 12px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: #fbfcfd;
+}
+.vp-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 420px;
+  touch-action: none;
+  user-select: none;
+  background: var(--paper);
+  border-radius: 6px;
+}
+.grid { stroke: #e6eaf0; stroke-width: 0.04; }
+.axis { stroke: #8a94a3; stroke-width: 0.07; }
+.vec { stroke-width: 0.13; stroke-linecap: round; }
+.vec-p { stroke-dasharray: 0.4 0.3; }
+.drop { stroke: #9aa4b2; stroke-width: 0.06; stroke-dasharray: 0.2 0.2; }
+.handle { fill: var(--paper); stroke-width: 0.12; cursor: grab; }
+.handle:focus { outline: none; stroke-width: 0.22; }
+.vp-label { font-size: 0.9px; font-weight: 600; font-family: system-ui, sans-serif; }
+.vp-info { margin-top: 10px; font-size: 0.95rem; color: var(--muted); }
+.vp-info p { margin: 4px 0; }
+.vp-info code { color: var(--ink); }

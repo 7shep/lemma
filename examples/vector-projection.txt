@@ -1,0 +1,11 @@
+Okay, so today is vector projection. Last week we did dot products, so this should click.
+
+The question is: given two vectors, a and b, how much of b points in the direction of a? Picture b as an arrow. Drop a perpendicular from the tip of b onto the line through a. The arrow you get from the origin to where that perpendicular lands is the projection of b onto a.
+
+Let's do a real one. Take a = (5, 1) and b = (3, 4). First, compute the dot product: a dot b is 5 times 3 plus 1 times 4, which is 19. Next, a dot a is 5 squared plus 1 squared, which is 26.
+
+The projection vector is (a dot b over a dot a) times a. So that is 19 over 26 times (5, 1), which gives about (3.65, 0.73). The scalar component, the length of the shadow with sign, is a dot b over the length of a, so 19 over the square root of 26, about 3.73.
+
+Now watch what happens when I drag the tip of a. If a gets closer to b's direction, the shadow gets longer. If a turns to be perpendicular to b, the shadow shrinks to zero. And if the angle goes past ninety degrees, the scalar goes negative.
+
+Common mistake on the exam: people divide by the length of a in the vector formula. Careful. The vector formula divides by a dot a, the length squared. The scalar formula divides by the length. Don't mix them up.

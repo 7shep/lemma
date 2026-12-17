@@ -1,0 +1,24 @@
+{
+  "title": "Vector projection",
+  "sections": [
+    {
+      "heading": "The idea",
+      "markdown": "The **projection** of $\\vec b$ onto $\\vec a$ is the shadow $\\vec b$ casts on the line through $\\vec a$. Drop a perpendicular from the tip of $\\vec b$ to that line; the arrow from the origin to the foot of the perpendicular is the projection.\n\n$$\\text{proj}_{\\vec a}\\,\\vec b = \\frac{\\vec a\\cdot\\vec b}{\\vec a\\cdot\\vec a}\\,\\vec a$$\n\n- The **vector** version divides by $\\vec a\\cdot\\vec a$ (the length squared).\n- The **scalar** version is $\\text{comp}_{\\vec a}\\,\\vec b = \\dfrac{\\vec a\\cdot\\vec b}{\\lVert\\vec a\\rVert}$, a signed length.",
+      "widget": null
+    },
+    {
+      "heading": "Worked example: a = (5, 1), b = (3, 4)",
+      "markdown": "- Dot product: $\\vec a\\cdot\\vec b = 5\\cdot 3 + 1\\cdot 4 = 19$\n- Squared length: $\\vec a\\cdot\\vec a = 5^2 + 1^2 = 26$\n- Projection vector: $\\frac{19}{26}(5, 1) = \\left(\\frac{95}{26}, \\frac{19}{26}\\right) \\approx (3.65,\\ 0.73)$\n- Scalar component: $\\frac{19}{\\sqrt{26}} \\approx 3.73$\n\nDrag the tips below to see how the shadow changes.",
+      "widget": {"type": "vector_projection", "a": [5, 1], "b": [3, 4]}
+    },
+    {
+      "heading": "What the picture tells you",
+      "markdown": "- Turn $\\vec a$ toward $\\vec b$ and the shadow grows.\n- Make $\\vec a$ perpendicular to $\\vec b$ and the projection is the zero vector.\n- Once the angle passes $90^\\circ$, the scalar component is **negative**: the shadow points the other way.",
+      "widget": null
+    },
+    {
+      "heading": "Common mistakes",
+      "markdown": "- Dividing by $\\lVert\\vec a\\rVert$ in the **vector** formula. It must be $\\vec a\\cdot\\vec a$.\n- Mixing up which vector is projected: $\\text{proj}_{\\vec a}\\vec b$ is generally not equal to $\\text{proj}_{\\vec b}\\vec a$.\n- Forgetting the result is a vector: multiply the scalar by $\\vec a$ or write the answer as a vector."
+    }
+  ]
+}
