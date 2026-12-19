@@ -15,7 +15,7 @@ def widget_doc(widget):
 
 class SpecTests(unittest.TestCase):
     def test_unknown_widget_type_becomes_null(self):
-        doc = validate(widget_doc({"type": "function_plot", "a": [1, 0], "b": [0, 1]}))
+        doc = validate(widget_doc({"type": "pie_chart", "a": [1, 0], "b": [0, 1]}))
         self.assertIsNone(doc["sections"][0]["widget"])
 
     def test_coords_clamped_to_ten(self):
@@ -71,3 +71,76 @@ class SpecTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NewWidgetTests(unittest.TestCase):
+    def check(self, widget):
+        return validate(widget_doc(widget))["sections"][0]["widget"]
+
+    def test_function_plot_pads_and_clamps(self):
+        w = self.check({"type": "function_plot", "kind": "polynomial", "params": [1, -3, 2]})
+        self.assertEqual(w["params"], [1.0, -3.0, 2.0, 0.0])
+        w = self.check({"type": "function_plot", "kind": "exponential", "params": [50, 1, 0]})
+        self.assertEqual(w["params"], [10.0, 1.0, 0.0])
+
+    def test_sine_frequency_zero_becomes_one(self):
+        w = self.check({"type": "function_plot", "kind": "sine", "params": [1, 0, 0, 0]})
+        self.assertEqual(w["params"][1], 1.0)
+
+    def test_function_plot_rejects_bad_input(self):
+        for w in (
+            {"type": "function_plot", "kind": "tangent", "params": [1]},
+            {"type": "function_plot", "kind": "polynomial", "params": [1, 2, 3, 4, 5]},
+            {"type": "function_plot", "kind": "polynomial", "params": ["1"]},
+            {"type": "function_plot", "kind": "polynomial"},
+        ):
+            with self.subTest(w=w):
+                self.assertIsNone(self.check(w))
+
+    def test_distribution_clamps_and_rounds(self):
+        w = self.check({"type": "distribution", "kind": "binomial", "params": [10.4, 2]})
+        self.assertEqual(w["params"], [10.0, 1.0])
+        w = self.check({"type": "distribution", "kind": "normal", "params": [0, 0]})
+        self.assertEqual(w["params"], [0.0, 0.1])
+
+    def test_distribution_rejects_bad_input(self):
+        for w in (
+            {"type": "distribution", "kind": "normal", "params": [0]},
+            {"type": "distribution", "kind": "gamma", "params": [1, 2]},
+            {"type": "distribution", "kind": "uniform", "params": [3, 3]},
+            {"type": "distribution", "kind": "uniform", "params": [5, 1]},
+            {"type": "distribution", "kind": "poisson", "params": [float("nan")]},
+        ):
+            with self.subTest(w=w):
+                self.assertIsNone(self.check(w))
+
+    def test_tree(self):
+        w = self.check({"type": "tree", "kind": "bst", "values": [5, 3, 8, 500]})
+        self.assertEqual(w["values"], [5, 3, 8, 99])
+        for bad in ([], ["a"], list(range(16)), "5 3 8"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(self.check({"type": "tree", "kind": "bst", "values": bad}))
+        self.assertIsNone(self.check({"type": "tree", "kind": "avl", "values": [1]}))
+
+    def test_graph(self):
+        good = {"type": "graph", "nodes": ["A", "B", "C"], "edges": [[0, 1], [1, 2]]}
+        w = self.check(good)
+        self.assertEqual((w["algorithm"], w["start"], w["directed"]), ("bfs", 0, False))
+        for patch in ({"edges": [[0, 3]]}, {"edges": [[1, 1]]}, {"edges": [[0, "1"]]}, {"start": 3},
+                      {"algorithm": "dijkstra"}, {"nodes": ["A"]}, {"nodes": ["A", ""]}):
+            with self.subTest(patch=patch):
+                self.assertIsNone(self.check(dict(good, **patch)))
+
+    def test_data_structure(self):
+        w = self.check({"type": "data_structure", "kind": "min_heap", "ops": [["insert", 5], ["extract"]]})
+        self.assertEqual(w["ops"], [["insert", 5], ["extract"]])
+        for bad in (
+            {"kind": "stack", "ops": [["enqueue", 1]]},
+            {"kind": "stack", "ops": [["push"]]},
+            {"kind": "stack", "ops": [["pop", 1]]},
+            {"kind": "stack", "ops": []},
+            {"kind": "stack", "ops": [["push", 1]] * 21},
+            {"kind": "deque", "ops": [["push", 1]]},
+        ):
+            with self.subTest(bad=bad):
+                self.assertIsNone(self.check(dict(bad, type="data_structure")))

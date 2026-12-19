@@ -1,0 +1,175 @@
+"""Turn an uploaded file into plain text for Lemma.
+
+PDF, Word (.docx) and slides (.pptx) become text; MP3 and WAV audio become a transcript.
+Standard library only, except two optional tools that the GitHub Action installs:
+  - pdftotext (poppler-utils) for PDFs
+  - faster-whisper for audio (model: LEMMA_WHISPER_MODEL, default base.en)
+Every problem is raised as ValueError with a message fit to show the user.
+"""
+import os
+import re
+import shutil
+import subprocess
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+SOURCE_EXTS = ("pdf", "docx", "pptx", "mp3", "wav")
+AUDIO_EXTS = ("mp3", "wav")
+MAX_FILE_BYTES = 45 * 1024 * 1024
+MAX_XML_BYTES = 50 * 1024 * 1024     # one unpacked XML part
+MAX_ZIP_BYTES = 300 * 1024 * 1024    # all parts together (zip-bomb guard)
+
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+R = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+
+
+def _open_zip(path):
+    try:
+        z = zipfile.ZipFile(path)
+    except (zipfile.BadZipFile, OSError):
+        raise ValueError("the file is not a valid Office document")
+    if sum(i.file_size for i in z.infolist()) > MAX_ZIP_BYTES:
+        raise ValueError("the document unpacks to too much data")
+    return z
+
+
+def _xml(z, name):
+    try:
+        info = z.getinfo(name)
+    except KeyError:
+        return None
+    if info.file_size > MAX_XML_BYTES:
+        raise ValueError("part of the document is too large")
+    try:
+        return ET.fromstring(z.read(info))
+    except ET.ParseError:
+        raise ValueError("the document's XML is damaged")
+
+
+def _run_text(el, text_tags, break_tags):
+    """Concatenate text under el, in order: text_tags give text, break_tags give a newline or tab."""
+    out = []
+    for n in el.iter():
+        if n.tag in text_tags:
+            out.append(n.text or "")
+        elif n.tag in break_tags:
+            out.append(break_tags[n.tag])
+    return "".join(out)
+
+
+def docx_text(path):
+    z = _open_zip(path)
+    root = _xml(z, "word/document.xml")
+    if root is None:
+        raise ValueError("this is not a Word document (word/document.xml is missing)")
+    text_tags = {W + "t", M + "t"}
+    breaks = {W + "tab": "\t", W + "br": "\n", W + "cr": "\n"}
+    paras = [_run_text(p, text_tags, breaks).strip() for p in root.iter(W + "p")]
+    return "\n".join(p for p in paras if p)
+
+
+def _paragraphs(el):
+    out = []
+    for p in el.iter(A + "p"):
+        t = _run_text(p, {A + "t"}, {A + "br": "\n"}).strip()
+        if t:
+            out.append(t)
+    return out
+
+
+def _notes_for(z, slide_name):
+    rels = _xml(z, "ppt/slides/_rels/%s.rels" % Path(slide_name).name)
+    if rels is None:
+        return []
+    for r in rels.iter(R + "Relationship"):
+        target = r.get("Target") or ""
+        if r.get("Type", "").endswith("/notesSlide"):
+            notes = _xml(z, "ppt/notesSlides/" + Path(target).name)
+            if notes is None:
+                return []
+            out = []
+            for sp in notes.iter(P + "sp"):   # speaker notes live in the "body" placeholder
+                ph = sp.find("./%snvSpPr/%snvPr/%sph" % (P, P, P))
+                if ph is not None and ph.get("type") == "body":
+                    out.extend(_paragraphs(sp))
+            return out
+    return []
+
+
+def pptx_text(path):
+    z = _open_zip(path)
+    slides = sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
+                    key=lambda n: int(re.search(r"(\d+)\.xml$", n).group(1)))
+    if not slides:
+        raise ValueError("this is not a slideshow (no slides found)")
+    parts = []
+    for i, name in enumerate(slides, 1):
+        root = _xml(z, name)
+        lines = _paragraphs(root) if root is not None else []
+        notes = _notes_for(z, name)
+        block = ["Slide %d:" % i] + lines
+        if notes:
+            block += ["Speaker notes:"] + notes
+        if len(block) > 1:
+            parts.append("\n".join(block))
+    return "\n\n".join(parts)
+
+
+def pdf_text(path):
+    exe = shutil.which("pdftotext")
+    if not exe:
+        raise ValueError("pdftotext is not installed on this machine (install poppler-utils)")
+    try:
+        proc = subprocess.run([exe, "-enc", "UTF-8", "-q", str(path), "-"], capture_output=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        raise ValueError("reading the PDF took too long")
+    if proc.returncode != 0:
+        raise ValueError("couldn't read the PDF (damaged or password-protected)")
+    return proc.stdout.decode("utf-8", "replace").replace("\f", "\n")
+
+
+def audio_text(path):
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        raise ValueError("audio transcription isn't installed here (pip install faster-whisper)")
+    model = WhisperModel(os.environ.get("LEMMA_WHISPER_MODEL", "base.en"), device="cpu", compute_type="int8")
+    try:
+        segments, _info = model.transcribe(str(path), language="en", vad_filter=True)
+        return " ".join(seg.text.strip() for seg in segments)
+    except Exception as e:
+        raise ValueError("couldn't transcribe the audio: %s" % str(e)[:150])
+
+
+def _tidy(text):
+    text = re.sub(r"[ \t]+\n", "\n", text.replace("\r\n", "\n"))
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def extract_text(path, ext, audio_fn=None):
+    """Plain text of the file at path. ext is one of SOURCE_EXTS. audio_fn replaces the real transcriber (tests)."""
+    path = Path(path)
+    if ext not in SOURCE_EXTS:
+        raise ValueError("unsupported file type: %s" % ext)
+    if path.stat().st_size > MAX_FILE_BYTES:
+        raise ValueError("the file is larger than %d MB" % (MAX_FILE_BYTES // 1024 // 1024))
+    if ext == "docx":
+        text = docx_text(path)
+    elif ext == "pptx":
+        text = pptx_text(path)
+    elif ext == "pdf":
+        text = pdf_text(path)
+    else:
+        text = (audio_fn or audio_text)(path)
+    text = _tidy(text)
+    if not text:
+        if ext == "pdf":
+            raise ValueError("the PDF has no selectable text (a scan?). Lemma can't read images yet")
+        if ext in AUDIO_EXTS:
+            raise ValueError("no speech was found in the audio")
+        raise ValueError("no text was found in the file")
+    return text

@@ -1,0 +1,29 @@
+/* Widgets other than the vector projection. Works on the notes page and in the web app. */
+.wg-svg { display: block; width: 100%; height: auto; max-height: 380px; margin: 0 auto; background: #fff; border-radius: 6px; user-select: none; }
+.wg-svg circle, .wg-svg rect { stroke-width: 1.6px; vector-effect: non-scaling-stroke; }
+.wg-grid { stroke: #e6eaf0; stroke-width: 0.04; }
+.wg-axis { stroke: #8a94a3; stroke-width: 0.07; }
+.wg-curve { fill: none; stroke-width: 0.15; stroke-linecap: round; stroke-linejoin: round; }
+.wg-curve2 { fill: none; stroke-width: 2.5px; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.wg-axis2 { stroke: #8a94a3; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.wg-guide { stroke: #8a94a3; stroke-width: 1.5px; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
+.wg-edge { stroke: #1F2328; stroke-width: 1.6px; vector-effect: non-scaling-stroke; }
+.wg-edge2 { stroke: #6b7280; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.wg-bracket { fill: none; stroke: #1F2328; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.wg-dtick { font: 2.7px system-ui, sans-serif; fill: #5B6068; }
+.wg-tick2 { font: 1px system-ui, sans-serif; fill: #5B6068; }
+.wg-nodetext { font: 600 0.8px system-ui, sans-serif; }
+.wg-nodetext2 { font: 600 1.3px system-ui, sans-serif; fill: #1F2328; }
+.wg-badge { font: 700 0.55px system-ui, sans-serif; }
+.wg-controls { margin-top: 6px; }
+.wg-row { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.wg-row label { min-width: 2.4em; font-size: 0.9rem; color: #5B6068; }
+.wg-row input[type="range"] { flex: 1; min-width: 0; }
+.wg-row output { min-width: 3.2em; text-align: right; font: 0.85rem ui-monospace, Consolas, monospace; color: #1F2328; }
+.wg-stepper button { width: 36px; height: 32px; border: 1px solid #d5d8de; border-radius: 6px; background: #fff; font-size: 1.2rem; line-height: 1; cursor: pointer; }
+.wg-stepper button:hover { background: #f3f4f6; }
+.wg-steplabel { min-width: 6.5em; font-size: 0.85rem; color: #5B6068; text-align: right; }
+.wg-info { margin: 8px 0 0; font-size: 0.95rem; color: #5B6068; }
+.wg-note { margin: 4px 0; font-size: 0.85rem; color: #5B6068; }
+.wg-row select { padding: 4px 8px; border: 1px solid #d5d8de; border-radius: 6px; background: #fff; }
+.wg-info { white-space: pre-wrap; }

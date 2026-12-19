@@ -1,0 +1,1 @@
+Widget tour: one example of each widget (offline demo, use with --response examples/widget-tour.response.json).

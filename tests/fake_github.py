@@ -3,7 +3,7 @@
 Usage:
   py tests/fake_github.py <root_dir> [--port 8766]
 
-Serves /repos/<owner>/<name>/contents/<path>. Needs "Authorization: Bearer test-token".
+Serves GET, PUT and DELETE on /repos/<owner>/<name>/contents/<path>. Needs "Authorization: Bearer test-token".
 """
 import argparse
 import base64
@@ -33,7 +33,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-GitHub-Api-Version, Accept")
-        self.send_header("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, PUT, DELETE, OPTIONS")
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -125,6 +125,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(422, {"message": "Cannot write path"})
         return self._send(status, {"content": {"path": rel, "sha": sha_of(data)},
                                    "commit": {"message": body.get("message", "")}})
+
+
+    def do_DELETE(self):
+        if not self._authed():
+            return
+        found = self._target()
+        if not found:
+            return self._send(404, {"message": "Not Found"})
+        target, rel = found
+        if not target.is_file():
+            return self._send(404, {"message": "Not Found"})
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, TypeError):
+            return self._send(422, {"message": "Invalid request body"})
+        if body.get("sha") != sha_of(target.read_bytes()):
+            return self._send(409, {"message": "is at a different sha"})
+        target.unlink()
+        return self._send(200, {"content": None, "commit": {"message": body.get("message", "")}})
 
 
 def main():

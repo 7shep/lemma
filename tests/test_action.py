@@ -161,7 +161,7 @@ class ActionTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(out_file)}):
             code, out = run(self.root, "--pending")
             self.assertEqual((code, out), (0, "1\n"))
-            self.assertEqual(out_file.read_text(encoding="utf-8"), "has_pending=true\n")
+            self.assertEqual(out_file.read_text(encoding="utf-8"), "has_pending=true\nhas_audio=false\n")
             self.assertEqual(read(self.root / "classes" / "cisc235" / "lemma" / "2026-12-17-test.json")["status"],
                              "pending")
             out_file.unlink()
@@ -170,7 +170,7 @@ class ActionTests(unittest.TestCase):
                     p.write_text('{"status": "done"}', encoding="utf-8")
             code, out = run(self.root, "--pending")
             self.assertEqual((code, out), (0, "0\n"))
-            self.assertEqual(out_file.read_text(encoding="utf-8"), "has_pending=false\n")
+            self.assertEqual(out_file.read_text(encoding="utf-8"), "has_pending=false\nhas_audio=false\n")
 
     def test_missing_root_is_usage_error(self):
         code, _ = run(self.root / "nope", "--pending")

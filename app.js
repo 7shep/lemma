@@ -15,6 +15,9 @@ const SYNC_MS = 15000;
 const DRAFT_MS = 5000;
 const ERASE_R = 10;
 const COLORS = [["Black", "#17191C"], ["Blue", "#2E5BE6"], ["Red", "#D23B3B"], ["Green", "#23905A"]];
+const UPLOAD_EXTS = ["pdf", "docx", "pptx", "mp3", "wav"];
+const AUDIO_EXTS = ["mp3", "wav"];
+const MAX_UPLOAD = 40 * 1024 * 1024;   // GitHub's contents API takes up to 100 MB, but base64 adds a third
 const TOKEN_HELP = "https://github.com/settings/personal-access-tokens";
 
 const app = document.getElementById("app");
@@ -117,6 +120,29 @@ async function putFile(path, text, sha, message) {
   return { sha: j.content.sha };
 }
 
+// Binary upload: b64 is already base64. { sha } on success, { conflict: true } if the path exists.
+async function putBytes(path, b64Content, message) {
+  const r = await gh(path, { method: "PUT", body: JSON.stringify({ message, content: b64Content }) });
+  if (r.status === 409 || r.status === 422) return { conflict: true };
+  if (!r.ok) throw new Error(r.status === 413 ? "GitHub says the file is too large." : `GitHub said ${r.status} while uploading ${path}.`);
+  const j = await r.json();
+  return { sha: j.content.sha };
+}
+
+async function deleteFile(path, sha, message) {
+  const r = await gh(path, { method: "DELETE", body: JSON.stringify({ message, sha }) });
+  return r.ok;
+}
+
+function readAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result).slice(String(fr.result).indexOf(",") + 1));
+    fr.onerror = () => reject(new Error("Couldn't read that file."));
+    fr.readAsDataURL(file);
+  });
+}
+
 async function readDir(path) {
   const r = await gh(path, { accept: "application/vnd.github+json" });
   if (r.status === 404) return [];
@@ -175,6 +201,43 @@ async function createNote(cls, title, transcript) {
   throw new Error("Couldn't find a free file name for these notes. Try a different title.");
 }
 
+// Quick check that the file really is what its extension says, before uploading megabytes.
+async function sniff(file, ext) {
+  const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const ascii = String.fromCharCode(...head);
+  if (ext === "pdf") return ascii.startsWith("%PDF");
+  if (ext === "docx" || ext === "pptx") return ascii.startsWith("PK");
+  if (ext === "wav") return ascii.startsWith("RIFF") && ascii.slice(8, 12) === "WAVE";
+  if (ext === "mp3") return ascii.startsWith("ID3") || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0);
+  return false;
+}
+
+// Uploads the file, then writes a pending note that points at it. The Action extracts the text and writes the notes.
+async function createUploadNote(cls, title, file, ext) {
+  const stem = file.name.replace(/\.[^.]*$/, "");
+  const name = title || stem;
+  const base = `${todayStr()}-${slugify(name) || "upload"}`;
+  const content = await readAsBase64(file);
+  for (let n = 1; n <= 99; n++) {
+    const slug = n === 1 ? base : `${base}-${n}`;
+    const path = `classes/${cls}/lemma/${slug}.json`;
+    if (await readFile(path)) continue;
+    const srcPath = `classes/${cls}/lemma/${slug}.src.${ext}`;
+    const up = await putBytes(srcPath, content, `lemma: upload ${file.name} for ${cls}/${slug}`);
+    if (up.conflict) continue;
+    const obj = { status: "pending", title: name, source: { name: file.name.slice(0, 120), ext }, created: new Date().toISOString() };
+    try {
+      const res = await putFile(path, JSON.stringify(obj, null, 2) + "\n", null, `lemma: notes for ${cls}/${slug}`);
+      if (!res.conflict) return { slug };
+    } catch (e) {
+      await deleteFile(srcPath, up.sha, `lemma: remove unused upload for ${cls}/${slug}`).catch(() => {});
+      throw e;
+    }
+    await deleteFile(srcPath, up.sha, `lemma: remove unused upload for ${cls}/${slug}`).catch(() => {});
+  }
+  throw new Error("Couldn't find a free file name for these notes. Try a different title.");
+}
+
 function isVec(v) {
   return Array.isArray(v) && v.length === 2 && v.every((n) => typeof n === "number" && Number.isFinite(n));
 }
@@ -217,7 +280,7 @@ function backLink(href, label) {
   return el("a", { class: "linkbtn", href, "aria-label": `Back to ${label}` }, `← ${label}`);
 }
 
-function setScreen(...nodes) { app.replaceChildren(...nodes); }
+function setScreen(...nodes) { app.replaceChildren(...nodes.filter(Boolean)); }   // replaceChildren(null) would print "null"
 
 /* ---------- routing ---------- */
 
@@ -332,6 +395,8 @@ function renderHome(seq) {
   const sel = el("select", { id: "cls" }, el("option", { value: "", disabled: true, selected: true }, "Loading classes…"));
   const ttl = el("input", { id: "ttl", autocomplete: "off", placeholder: "Optional, e.g. Heaps and priority queues" });
   const composeBox = el("div", { "aria-live": "polite" });
+  const fileIn = el("input", { id: "file", type: "file", accept: UPLOAD_EXTS.map((x) => "." + x).join(","),
+    onchange: () => uploadNotes() });
   const make = el("button", { class: "btn primary", type: "button", disabled: true, onclick: () => makeNotes() }, "Make notes");
   const compose = el("section", { class: "card compose", "aria-label": "Make notes" },
     el("label", { for: "ta" }, "Paste a transcript or type a topic"), ta,
@@ -340,6 +405,8 @@ function renderHome(seq) {
       el("div", {}, el("label", { for: "ttl" }, "Title"), ttl),
       make),
     el("p", { class: "hint" }, "Live transcript fills this box when you stop. Notes appear on the note page within a couple of minutes."),
+    el("label", { for: "file" }, "Or upload a file"), fileIn,
+    el("p", { class: "hint" }, "PDF, Word (.docx), slides (.pptx), or MP3/WAV audio, up to 40 MB. Lemma starts as soon as you choose a file, using the class and title above. Audio takes longer to transcribe."),
     composeBox);
 
   const folders = el("div", { class: "folders" });
@@ -459,6 +526,29 @@ function renderHome(seq) {
     draftTimer = setInterval(saveDraft, DRAFT_MS);
   }
 
+  async function uploadNotes() {
+    const file = fileIn.files && fileIn.files[0];
+    if (!file) return;
+    const reset = () => { fileIn.value = ""; };
+    const ext = (file.name.match(/\.([A-Za-z0-9]+)$/) || [, ""])[1].toLowerCase();
+    const cls = sel.value;
+    if (!UPLOAD_EXTS.includes(ext)) { reset(); return showNotice(composeBox, "Lemma can read PDF, Word (.docx), slides (.pptx), MP3 and WAV files. Older .doc and .ppt files need to be saved as .docx or .pptx first."); }
+    if (!cls) { reset(); return showNotice(composeBox, "Pick a class first, then choose the file."); }
+    if (file.size > MAX_UPLOAD) { reset(); return showNotice(composeBox, `That file is ${(file.size / 1048576).toFixed(0)} MB. The limit is ${MAX_UPLOAD / 1048576} MB.`); }
+    if (file.size === 0) { reset(); return showNotice(composeBox, "That file is empty."); }
+    if (recording) endRecording();
+    make.disabled = true; fileIn.disabled = true;
+    showNotice(composeBox, `Uploading ${file.name}…`, "info");
+    try {
+      if (!(await sniff(file, ext))) throw new Error(`That doesn't look like a real .${ext} file.`);
+      const { slug } = await createUploadNote(cls, ttl.value.trim(), file, ext);
+      if (seq === routeSeq) location.hash = `#/n/${encodeURIComponent(cls)}/${encodeURIComponent(slug)}`;
+    } catch (e) {
+      make.disabled = false; fileIn.disabled = false; reset();
+      showNotice(composeBox, e);
+    }
+  }
+
   async function makeNotes() {
     if (recording) endRecording();
     const text = ta.value.trim();
@@ -486,7 +576,7 @@ function renderHome(seq) {
       folderBox.replaceChildren();
       if (!list.length) {
         sel.append(el("option", { value: "", disabled: true, selected: true }, "No classes yet"));
-        make.disabled = true;
+        make.disabled = true; fileIn.disabled = true;
         folderBox.replaceChildren(el("p", { class: "hint" }, "No classes yet. Add a folder named classes/<class> to your notes repo."));
         return;
       }
@@ -588,10 +678,15 @@ function noteTitle(note, slug) {
 function renderPending(cls, slug, note, seq) {
   const path = `classes/${cls}/lemma/${slug}.json`;
   const started = Date.now();
+  const isAudio = !!(note.source && AUDIO_EXTS.includes(note.source.ext));
+  const limit = isAudio ? 3 * POLL_LIMIT_MS : POLL_LIMIT_MS;
   const box = el("div", { class: "pending-box", "aria-live": "polite" },
     el("div", { class: "spinner", "aria-hidden": "true" }),
     el("h1", { class: "page-title" }, noteTitle(note, slug)),
-    el("p", {}, "Lemma is writing your notes. This usually takes a minute or two."),
+    el("p", {}, isAudio
+      ? "Lemma is transcribing your recording and writing the notes. Audio can take 10 to 30 minutes."
+      : note.source ? `Lemma is reading ${note.source.name || "your file"} and writing the notes. This usually takes a few minutes.`
+        : "Lemma is writing your notes. This usually takes a minute or two."),
     el("p", { class: "hint" }, "This page checks for updates every 10 seconds."));
   setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls), box);
   let timer = null;
@@ -608,9 +703,9 @@ function renderPending(cls, slug, note, seq) {
       if (seq !== routeSeq) return;
       if (e.auth) return showNotice(box, e);
     }
-    if (Date.now() - started > POLL_LIMIT_MS) {
+    if (Date.now() - started > limit) {
       return box.append(el("div", { class: "notice", role: "alert", "data-kind": "error" },
-        "Still pending after 15 minutes. Check the Actions tab of your notes repo for a failed run."));
+        `Still pending after ${limit / 60000} minutes. Check the Actions tab of your notes repo for a failed run.`));
     }
     timer = setTimeout(poll, POLL_MS);
   };
@@ -677,7 +772,8 @@ function renderDone(cls, slug, note, seq) {
   const stamp = note.generated || note.created;
   const when = stamp ? new Date(stamp) : null;
   sheet0.append(el("h1", {}, noteTitle(note, slug)),
-    el("p", { class: "meta" }, when && !isNaN(when) ? `Written by Lemma · ${when.toLocaleDateString()}` : "Written by Lemma"));
+    el("p", { class: "meta" }, (when && !isNaN(when) ? `Written by Lemma · ${when.toLocaleDateString()}` : "Written by Lemma")
+      + (note.source && typeof note.source.name === "string" ? ` · from ${note.source.name}` : "")));
   const widgets = [];
   for (const s of sections) {
     if (!s || typeof s !== "object") continue;
@@ -694,13 +790,20 @@ function renderDone(cls, slug, note, seq) {
       d.dataset.b = JSON.stringify(w.b);
       sheet0.append(d);
       widgets.push(d);
+    } else if (w && typeof w === "object" && typeof w.type === "string" && w.type !== "vector_projection" && window.WidgetLogic.sanitize(w)) {
+      // Every other widget: the spec goes in as JSON and widgets.js re-checks it before drawing.
+      const { type, ...rest } = w;
+      const d = el("div", { class: "widget", "data-widget": type });
+      d.dataset.spec = JSON.stringify(rest);
+      sheet0.append(d);
+      widgets.push(d);
     }
   }
   const sheets = el("div", { class: "pages" }, sheet0);
   const toolbar = el("div", { class: "toolbar", role: "toolbar", "aria-label": "Writing tools" });
   const noticeBox = el("div", { "aria-live": "polite" });
   setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls), noticeBox, toolbar, sheets);
-  for (const d of widgets) mount(d);   // vectors.js: DOMContentLoaded would not see this dynamic content
+  for (const d of widgets) window.mountWidget(d);   // widgets.js / vectors.js: DOMContentLoaded would not see this dynamic content
   renderMath(sheet0);
   openInk(cls, slug, sheets, sheet0, toolbar, noticeBox);
 }

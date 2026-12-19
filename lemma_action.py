@@ -13,6 +13,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import extract
 import notebook
 from spec import validate
 
@@ -65,11 +66,30 @@ def _one_line(s):
     return " ".join(s.split())
 
 
-def process_note(path, doc, ask, now=None):
-    """Fill one pending note (doc is its parsed JSON). Returns an outcome string; writes the note's .json and, on success, .md."""
+def source_file(path, source):
+    """The uploaded file for a note. Its name is derived from the note's slug and a checked extension, never taken from the JSON."""
+    ext = source.get("ext") if isinstance(source, dict) else None
+    if ext not in extract.SOURCE_EXTS:
+        raise ValueError("unsupported upload type")
+    src = path.with_name("%s.src.%s" % (path.stem, ext))
+    if src.is_symlink() or not src.is_file():
+        raise ValueError("the uploaded file is missing from the repo")
+    return src, ext
+
+
+def process_note(path, doc, ask, now=None, audio_fn=None):
+    """Fill one pending note (doc is its parsed JSON). Returns an outcome string; writes the note's .json and, on success, .md.
+
+    A note with a "source" was made from an uploaded file (<slug>.src.<ext>): its text is extracted first.
+    The file is deleted once the note is done, and kept if the note fails so Retry can use it.
+    """
     now = now or datetime.datetime.now(datetime.timezone.utc)
     transcript = doc.get("transcript")
+    src = None
     try:
+        if doc.get("source") is not None:
+            src, ext = source_file(path, doc["source"])
+            transcript = extract.extract_text(src, ext, audio_fn)
         if not isinstance(transcript, str) or not transcript.strip():
             raise ValueError("transcript is empty")
         if len(transcript) > MAX_TRANSCRIPT:
@@ -100,8 +120,16 @@ def process_note(path, doc, ask, now=None):
         "sections": [{"heading": s["heading"], "html": notebook.render_markdown(s["markdown"]),
                       "widget": s["widget"]} for s in sections],
     }
+    if src is not None:
+        name = doc["source"].get("name")
+        done["source"] = {"name": _one_line(name)[:120] if isinstance(name, str) else src.name, "ext": ext}
     write_atomic(path.with_suffix(".md"), "".join(md))
     write_atomic(path, json.dumps(done, ensure_ascii=False, indent=2) + "\n")
+    if src is not None:
+        try:
+            src.unlink()   # the note now holds the extracted text; don't keep a big upload in git
+        except OSError:
+            pass
     return "done (%d sections)" % len(sections)
 
 
@@ -127,6 +155,9 @@ def main(argv=None):
         if github_output:
             with open(github_output, "a", encoding="utf-8") as f:
                 f.write("has_pending=%s\n" % ("true" if pending else "false"))
+                f.write("has_audio=%s\n" % ("true" if any(
+                    isinstance(d.get("source"), dict) and d["source"].get("ext") in extract.AUDIO_EXTS
+                    for _, d in pending) else "false"))
         return 0
 
     if args.response:

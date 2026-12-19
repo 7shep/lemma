@@ -1,0 +1,241 @@
+{
+  "title": "Widget tour",
+  "sections": [
+    {
+      "heading": "Quadratic function",
+      "markdown": "The graph of $f(x)=2x^2-3x+1$ is a parabola. Drag the coefficient sliders and watch the roots move.",
+      "widget": {
+        "type": "function_plot",
+        "kind": "polynomial",
+        "params": [
+          1,
+          -3,
+          2,
+          0
+        ]
+      }
+    },
+    {
+      "heading": "Sine wave",
+      "markdown": "$a\\sin(bx+c)+d$: $a$ is the amplitude, $b$ the frequency.",
+      "widget": {
+        "type": "function_plot",
+        "kind": "sine",
+        "params": [
+          3,
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "heading": "Normal distribution",
+      "markdown": "With $\\mu=0,\\sigma=1$, about 97.5% of the mass lies below $1.96$.",
+      "widget": {
+        "type": "distribution",
+        "kind": "normal",
+        "params": [
+          0,
+          1
+        ]
+      }
+    },
+    {
+      "heading": "Binomial distribution",
+      "markdown": "$X\\sim\\text{Bin}(10, 0.5)$ counts heads in ten fair flips.",
+      "widget": {
+        "type": "distribution",
+        "kind": "binomial",
+        "params": [
+          10,
+          0.5
+        ]
+      }
+    },
+    {
+      "heading": "Binary search tree",
+      "markdown": "Insert 5, 3, 8, 1, 4, 9 in that order. Smaller goes left, larger goes right.",
+      "widget": {
+        "type": "tree",
+        "kind": "bst",
+        "values": [
+          5,
+          3,
+          8,
+          1,
+          4,
+          9
+        ]
+      }
+    },
+    {
+      "heading": "Breadth-first search",
+      "markdown": "BFS explores level by level using a queue.",
+      "widget": {
+        "type": "graph",
+        "nodes": [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E"
+        ],
+        "edges": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            3,
+            4
+          ]
+        ],
+        "directed": false,
+        "start": 0,
+        "algorithm": "bfs"
+      }
+    },
+    {
+      "heading": "Depth-first search",
+      "markdown": "DFS goes as deep as it can before backtracking, using a stack.",
+      "widget": {
+        "type": "graph",
+        "nodes": [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E"
+        ],
+        "edges": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            3,
+            4
+          ]
+        ],
+        "directed": true,
+        "start": 0,
+        "algorithm": "dfs"
+      }
+    },
+    {
+      "heading": "Stack",
+      "markdown": "Last in, first out.",
+      "widget": {
+        "type": "data_structure",
+        "kind": "stack",
+        "ops": [
+          [
+            "push",
+            4
+          ],
+          [
+            "push",
+            7
+          ],
+          [
+            "push",
+            2
+          ],
+          [
+            "pop"
+          ],
+          [
+            "pop"
+          ]
+        ]
+      }
+    },
+    {
+      "heading": "Queue",
+      "markdown": "First in, first out.",
+      "widget": {
+        "type": "data_structure",
+        "kind": "queue",
+        "ops": [
+          [
+            "enqueue",
+            4
+          ],
+          [
+            "enqueue",
+            7
+          ],
+          [
+            "enqueue",
+            2
+          ],
+          [
+            "dequeue"
+          ],
+          [
+            "enqueue",
+            9
+          ]
+        ]
+      }
+    },
+    {
+      "heading": "Min-heap",
+      "markdown": "The smallest value sits at the root.",
+      "widget": {
+        "type": "data_structure",
+        "kind": "min_heap",
+        "ops": [
+          [
+            "insert",
+            5
+          ],
+          [
+            "insert",
+            3
+          ],
+          [
+            "insert",
+            8
+          ],
+          [
+            "insert",
+            1
+          ],
+          [
+            "insert",
+            6
+          ],
+          [
+            "extract"
+          ]
+        ]
+      }
+    }
+  ]
+}

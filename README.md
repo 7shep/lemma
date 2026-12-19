@@ -1,6 +1,6 @@
 # Lemma
 
-Give it a topic or a lecture transcript, get back one static HTML page of notes written the way a strong student would take them: formulas in KaTeX, intuition, a worked example, common mistakes. Where a diagram helps, the page includes an interactive widget (first one: a vector projection you can drag).
+Give it a topic or a lecture transcript, get back one static HTML page of notes written the way a strong student would take them: formulas in KaTeX, intuition, a worked example, common mistakes. Where a diagram helps, the page includes an interactive widget: a draggable vector projection, function plots, probability distributions, binary search trees, BFS/DFS on graphs, and step-by-step stacks, queues and heaps.
 
 The LLM only chooses the widget and its numbers. The math is computed in code (`static/vectors.js`).
 
@@ -29,10 +29,13 @@ Both write `out/<input-stem>.html` and print its absolute path. Open that file i
 ## Layout
 
 - `notebook.py`: CLI, the prompt, `ask_llm()` (the only LLM call site), markdown to HTML, page rendering
+- `extract.py`: text from PDF, docx, pptx and audio uploads
 - `spec.py`: `validate()` for the notes document (allowlisted widgets, clamped coordinates, malformed sections dropped)
-- `static/vectors.js`: `project()` (pure math) and the browser widget
+- `static/vectors.js`: `project()` (pure math) and the vector projection widget
+- `static/widgetlogic.js`: pure math and step logic for the other widgets (plots, distributions, BST, graph search, stack/queue/heap), plus `sanitize()`, which mirrors `spec.py`
+- `static/widgets.js` / `static/widgets.css`: draws those widgets; `mountWidget(el)` is the entry point
 - `static/style.css`: page styling
-- `examples/`: a lecture excerpt and a hand-written reply for it
+- `examples/`: a lecture excerpt and a hand-written reply for it, plus `widget-tour` (one of every widget; `py notebook.py examples/widget-tour.txt --response examples/widget-tour.response.json`)
 - `tests/`: unit tests
 - `eval/assumption_test.py`: the 10-case check that Claude picks the right widget and numbers from short snippets (`py eval/assumption_test.py`, scored 10/10 on 2026-12-17; uses your subscription)
 
@@ -56,13 +59,24 @@ py lemma_action.py <notes_root> --response <file.json>   # offline, with a saved
 
 `ask_llm()` runs `claude` with the prompt on stdin, from an empty temporary directory, with built-in tools disabled and MCP servers not loaded (`--strict-mcp-config`).
 
+## Uploading files
+
+In the web app, choose a file under "Or upload a file" (PDF, Word `.docx`, slides `.pptx`, or `.mp3`/`.wav` audio, up to 40 MB). Lemma uploads it and starts the notes right away, using the class and title already chosen (the title defaults to the file name).
+
+- The browser writes `classes/<class>/lemma/<slug>.src.<ext>` and then a pending `<slug>.json` with `source: {name, ext}`. The Action finds the file from the slug and the checked extension only, never from a path in the JSON.
+- `extract.py` turns the file into text: `.docx` and `.pptx` (slides plus speaker notes) with the standard library, PDF with `pdftotext` (poppler-utils), audio with faster-whisper (`LEMMA_WHISPER_MODEL`, default `base.en`; needs `av<16`). The workflow template installs these only when needed.
+- When the note is done, the upload is deleted from the repo and its text is kept as the note's `transcript`. If it fails, the upload stays so Retry works.
+- Not supported: scanned PDFs (no text layer), images inside slides, old `.doc`/`.ppt`. Text over 120,000 characters fails with a message.
+- Locally: `py notebook.py lecture.pdf` works on the same file types.
+
 ## Tests
 
 ```
 py -m unittest discover -s tests
 node tests/test_vectors.cjs
+node tests/test_widgetlogic.cjs
 ```
 
 ## Status
 
-First slice. Only `vector_projection` is supported as a widget. Input is a `.txt` file; no audio, no live transcription. The LLM path uses the Claude Code CLI; an API-key path would go in `ask_llm()`.
+Widgets: `vector_projection`, `function_plot` (polynomial, sine, exponential, logarithm), `distribution` (normal, binomial, Poisson, exponential, uniform), `tree` (BST), `graph` (BFS/DFS), `data_structure` (stack, queue, min/max heap). The prompt in `notebook.py` lists their specs; `spec.py` validates them. Input is a `.txt` file; no audio, no live transcription. The LLM path uses the Claude Code CLI; an API-key path would go in `ask_llm()`.
