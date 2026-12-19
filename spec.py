@@ -1,7 +1,7 @@
 """Validate the notes document. Anything malformed is dropped or defaulted, never raised."""
 import math
 
-ALLOWED_WIDGETS = {"vector_projection", "function_plot", "distribution", "tree", "graph", "data_structure"}
+ALLOWED_WIDGETS = {"vector_projection", "function_plot", "distribution", "tree", "graph", "data_structure", "growth"}
 LIMIT = 10.0
 
 # kind -> number of parameters (function_plot may give fewer; the rest are zero-filled)
@@ -21,6 +21,8 @@ DS_OPS = {
     "max_heap": ("insert", "extract"),
 }
 ADDING = ("push", "enqueue", "insert")
+GROWTH_TERMS = ("1", "log n", "n", "n log n", "n^2", "n^3", "2^n", "n!")
+MAX_COEFF = 1000000.0
 MAX_TREE_VALUES, MAX_GRAPH_NODES, MAX_GRAPH_EDGES, MAX_OPS = 15, 12, 30, 20
 
 
@@ -136,7 +138,28 @@ def _data_structure(w):
     return {"type": "data_structure", "kind": w["kind"], "ops": clean}
 
 
+def _growth(w):
+    functions = w.get("functions")
+    if not isinstance(functions, list) or not 1 <= len(functions) <= 4:
+        return None
+    clean = []
+    for f in functions:
+        if not isinstance(f, dict):
+            return None
+        label, terms = f.get("label"), f.get("terms")
+        if not isinstance(label, str) or not label.strip() or len(label) > 24:
+            return None
+        if not isinstance(terms, dict) or not terms or not all(k in GROWTH_TERMS and _num(v) for k, v in terms.items()):
+            return None
+        kept = {k: max(0.0, min(MAX_COEFF, float(terms[k]))) for k in GROWTH_TERMS if k in terms}
+        if not any(kept.values()):
+            return None
+        clean.append({"label": label.strip(), "terms": kept})
+    return {"type": "growth", "functions": clean}
+
+
 _WIDGETS = {
+    "growth": _growth,
     "vector_projection": _vector_projection,
     "function_plot": _function_plot,
     "distribution": _distribution,
@@ -171,4 +194,10 @@ def validate(doc):
         title = "Notes"
     raw = doc.get("sections")
     sections = [s for s in (_section(x) for x in raw) if s] if isinstance(raw, list) else []
+    seen = []
+    for s in sections:   # the same diagram twice adds nothing: keep the first
+        if s["widget"] in seen:
+            s["widget"] = None
+        elif s["widget"]:
+            seen.append(s["widget"])
     return {"title": title.strip(), "sections": sections}

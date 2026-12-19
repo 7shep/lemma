@@ -107,6 +107,24 @@ class ExtractTests(unittest.TestCase):
                 extract.extract_text(f, "pdf")
 
 
+class PageImageTests(unittest.TestCase):
+    def test_missing_tools_are_reported(self):
+        with mock.patch.object(extract.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(ValueError, "pdftoppm"):
+                extract.page_images("x.pdf", "pdf")
+        with mock.patch.object(extract.shutil, "which", side_effect=lambda n: "/bin/true" if n == "pdftoppm" else None):
+            with self.assertRaisesRegex(ValueError, "LibreOffice"):
+                extract.page_images("x.pptx", "pptx")
+
+    def test_tools_get_no_credentials(self):
+        with mock.patch.dict(extract.os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "t", "SOME_API_KEY": "k"}), \
+                mock.patch.object(extract.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            extract._run_tool(["x"], "x", 1)
+        env = run.call_args.kwargs["env"]
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env)
+        self.assertNotIn("SOME_API_KEY", env)
+
+
 class UploadNoteTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -127,6 +145,7 @@ class UploadNoteTests(unittest.TestCase):
         return p
 
     def process(self, p, ask=None, **kw):
+        kw.setdefault("pages_fn", lambda f, ext: [])
         return lemma_action.process_note(p, json.loads(p.read_text()), ask or self.reply, **kw)
 
     def test_docx_upload_becomes_notes_and_the_file_is_removed(self):
@@ -143,6 +162,18 @@ class UploadNoteTests(unittest.TestCase):
         self.assertEqual(doc["source"], {"name": "Lecture 3.docx", "ext": "docx"})
         self.assertFalse(src.exists())
         self.assertTrue(p.with_suffix(".md").exists())
+
+    def test_page_images_are_sent_to_claude(self):
+        make_docx(self.lemma / "2026-12-19-upload.src.docx", "<w:p/>")   # no text at all, like a scan
+        p = self.stub()
+        seen = {}
+        def ask(prompt, images=None):
+            seen.update(prompt=prompt, images=images)
+            return self.reply(prompt)
+        out = self.process(p, ask, pages_fn=lambda f, ext: [b"page1", b"page2"])
+        self.assertTrue(out.startswith("done"), out)
+        self.assertEqual(seen["images"], [b"page1", b"page2"])
+        self.assertIn("attached as images", seen["prompt"])
 
     def test_audio_upload_uses_transcriber(self):
         (self.lemma / "2026-12-19-upload.src.mp3").write_bytes(b"audio")
@@ -197,7 +228,7 @@ class UploadNoteTests(unittest.TestCase):
         out_file = self.root / "gh_output"
         with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(out_file)}), contextlib.redirect_stdout(io.StringIO()):
             lemma_action.main([str(self.root), "--pending"])
-        self.assertEqual(out_file.read_text(), "has_pending=true\nhas_audio=true\n")
+        self.assertEqual(out_file.read_text(), "has_pending=true\nhas_audio=true\nhas_office=false\n")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 import subprocess
 import sys
 import unittest
+from unittest import mock
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,6 +49,23 @@ class MarkdownTests(unittest.TestCase):
         html_out = notebook.render_markdown("intro\n\n- one\n- two\n\n$$\nx = 1\n$$")
         self.assertIn("<ul><li>one</li><li>two</li></ul>", html_out)
         self.assertIn('<div class="math-block">$$\nx = 1\n$$</div>', html_out)
+
+
+class CodeAndImageTests(unittest.TestCase):
+    def test_fenced_code_is_kept_verbatim_and_escaped(self):
+        out = notebook.render_markdown("Before\n```python\n  for i in n:\n      a[i] = i < 2 ** 3\n```\nAfter")
+        self.assertIn("<pre><code>for i in n:\n    a[i] = i &lt; 2 ** 3</code></pre>", out)
+        self.assertIn("<p>After</p>", out)
+
+    def test_images_go_as_blocks_with_tools_off(self):
+        lines = '{"type":"system"}\n{"type":"result","result":"ok"}\n'
+        with mock.patch.object(notebook.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=lines)) as run:
+            self.assertEqual(notebook.ask_llm("hi", [b"jpg"]), "ok")
+        args = run.call_args.args[0]
+        self.assertEqual(args[args.index("--tools") + 1], "")
+        self.assertIn("--strict-mcp-config", args)
+        content = json.loads(run.call_args.kwargs["input"])["message"]["content"]
+        self.assertEqual([c["type"] for c in content], ["text", "image"])
 
 
 if __name__ == "__main__":

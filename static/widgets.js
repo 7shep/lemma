@@ -236,6 +236,77 @@
     draw();
   }
 
+  /* ---------- growth of functions ---------- */
+
+  const big = (v) => (!Number.isFinite(v) ? "too large" : v >= 1e9 ? v.toExponential(2) : (Math.round(v * 100) / 100).toLocaleString("en-US"));
+  function termsText(terms) {
+    return Object.entries(terms).filter(([, c]) => c).reverse()
+      .map(([k, c]) => (k === "1" ? fmt(c) : (c === 1 ? "" : fmt(c) + "·") + k.replace("^2", "²").replace("^3", "³"))).join(" + ");
+  }
+
+  function mountGrowth(el, spec) {
+    const fs = spec.functions;
+    const colors = [C.a, C.b, C.g, C.amber];
+    const E = 10;                    // n runs over 2^0 .. 2^10
+    let e = 3, k = 2;
+    const W = 100, H = 58, X0 = 12, X1 = 96, Y0 = 50, Y1 = 4;
+    const svg = svgRoot(`0 0 ${W} ${H}`, "How the functions grow as n doubles, on a logarithmic scale.");
+    const layer = s(svg, "g");
+    // The chart stops where 2^n or n! leaves the others behind, so their curves can be compared.
+    const top = Math.max(1, ...fs.map((f) => L.growthValue(f.terms, 1 << E)).filter((v) => v < 1e9), 100);
+    const yMax = Math.ceil(Math.log10(top));
+    const sx = (i) => X0 + (i / E) * (X1 - X0);
+    const sy = (v) => Y0 - (Math.log10(Math.max(1, v)) / yMax) * (Y0 - Y1);
+
+    const read = h("div", { class: "wg-info" });
+    const table = h("table", { class: "wg-table" });
+
+    function draw() {
+      const n = 1 << e;
+      layer.replaceChildren();
+      for (let d = 0; d <= yMax; d++) {
+        const y = sy(Math.pow(10, d));
+        s(layer, "line", { x1: X0, y1: y, x2: X1, y2: y, class: "wg-gridpx" });
+        s(layer, "text", { x: X0 - 1.5, y: y + 0.9, class: "wg-dtick", "text-anchor": "end" }, d > 3 ? "10^" + d : String(Math.pow(10, d)));
+      }
+      for (let i = 0; i <= E; i += 2) s(layer, "text", { x: sx(i), y: Y0 + 4.2, class: "wg-dtick", "text-anchor": "middle" }, String(1 << i));
+      s(layer, "line", { x1: sx(e), y1: Y0, x2: sx(e), y2: Y1, class: "wg-guide" });
+      fs.forEach((f, j) => {
+        let d = "";
+        for (let i = 0; i <= 100; i++) {
+          const v = L.growthValue(f.terms, Math.pow(2, (i / 100) * E));
+          if (!Number.isFinite(v) || Math.log10(Math.max(1, v)) > yMax) break;
+          d += (d ? "L" : "M") + sx((i / 100) * E).toFixed(2) + " " + sy(v).toFixed(2);
+        }
+        if (d) s(layer, "path", { d, class: "wg-curve2", stroke: colors[j] });
+      });
+
+      read.replaceChildren(h("div", {}, `n = ${n}, then n × ${k} = ${n * k}`));
+      fs.forEach((f, j) => {
+        const a = L.growthValue(f.terms, n), b = L.growthValue(f.terms, n * k);
+        const ratio = Number.isFinite(b) && a > 0 ? big(b / a) : "—";
+        const line = h("div", {}, h("b", {}, f.label), `(n) = ${termsText(f.terms)}:  ${big(a)} → ${big(b)}, ${ratio}× as much`);
+        line.style.color = colors[j];
+        read.append(line);
+      });
+
+      table.replaceChildren(h("tr", {}, h("th", {}, "n"), ...fs.map((f) => h("th", {}, f.label))));
+      for (let i = 0; i <= E; i++) {
+        const row = h("tr", {}, h("td", {}, String(1 << i)), ...fs.map((f) => h("td", {}, big(L.growthValue(f.terms, 1 << i)))));
+        if (i === e) row.className = "on";
+        table.append(row);
+      }
+    }
+
+    const nRow = slider("n", 0, E, 1, e, (v) => { e = v; nRow.row.querySelector("output").textContent = String(1 << e); draw(); });
+    nRow.row.querySelector("output").textContent = String(1 << e);
+    const sel = h("select", { "aria-label": "Multiply n by" });
+    [2, 3, 10].forEach((v) => sel.append(h("option", { value: v }, "× " + v)));
+    sel.addEventListener("change", () => { k = +sel.value; draw(); });
+    el.replaceChildren(svg, read, nRow.row, h("div", { class: "wg-row" }, h("label", {}, "grow"), sel), table);
+    draw();
+  }
+
   /* ---------- binary search tree ---------- */
 
   function mountTree(el, spec) {
@@ -343,7 +414,7 @@
         c.setAttribute("fill", isCur ? C.b : seen.has(i) ? C.a : front.has(i) ? "#FCEFD2" : "#fff");
         c.setAttribute("stroke", isCur ? C.b : seen.has(i) ? C.a : front.has(i) ? C.amber : C.ink);
         const tx = c.nextSibling;
-        tx.setAttribute("fill", isCur || seen.has(i) ? "#fff" : C.ink);
+        tx.style.fill = isCur || seen.has(i) ? "#fff" : C.ink;   // a style, so the class fill cannot override it
       });
       const name = (i) => spec.nodes[i];
       caption.textContent = cur
@@ -433,6 +504,7 @@
   /* ---------- entry point ---------- */
 
   const MOUNTS = {
+    growth: mountGrowth,
     function_plot: mountFunctionPlot,
     distribution: mountDistribution,
     tree: mountTree,

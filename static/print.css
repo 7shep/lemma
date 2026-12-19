@@ -1,0 +1,25 @@
+/* What "Export" (or Cmd+P) puts in the PDF: the note and nothing else. */
+@page {
+  margin: 8mm;
+  /* Claiming the margin boxes stops the browser adding its own date and URL there. */
+  @top-left { content: ""; }
+  @top-center { content: ""; }
+  @top-right { content: ""; }
+  @bottom-left { content: ""; }
+  @bottom-center { content: counter(page); font: 9pt sans-serif; color: #8A8F98; }
+  @bottom-right { content: ""; }
+}
+* { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+body, main.wrap, main.wrap.bleed, .pages { background: #fff; margin: 0; padding: 0; max-width: none; }
+header.top, .toolbar, dialog, .notice, main > a, .no-print,
+.widget .wg-controls, .widget .wg-row { display: none !important; }
+.sheet { margin: 0 auto; max-width: none; box-shadow: none; border-radius: 0; background: none; }
+.sheet + .sheet { break-before: page; }
+.sheet h1, .sheet h2, .sheet h3 { break-after: avoid; }
+.sheet .widget, .sheet .katex-display, .sheet li { break-inside: avoid; }
+/* Keep a heading with its text and diagram. */
+.sheet h2 + div { break-inside: avoid; break-after: avoid; }
+.sheet .widget { break-before: avoid; }
+/* Ink pinned to the blocks it was written on (made by pinInk in app.js). */
+.print-ink { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.sheet pre, .wg-table { break-inside: avoid; }

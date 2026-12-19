@@ -97,6 +97,18 @@ const lastInsert = L.dsFrames("max_heap", vals.map((v) => ["insert", v])).pop().
 for (let i = 1; i < lastInsert.length; i++) assert.ok(lastInsert[(i - 1) >> 1] >= lastInsert[i], "max-heap property");
 assert.equal(L.dsFrames("min_heap", [["extract"]]).length, 2);
 
+// growth: the lecture's own table (CISC 235, timing functions of A1, A2, A3)
+const A1 = { "1": 2, n: 2 }, A2 = { "1": 2, n: 3, "n^2": 2 }, A3 = { "1": 2, n: 4 };
+assert.deepEqual([1, 2, 4, 1024].map((n) => L.growthValue(A1, n)), [4, 6, 10, 2050]);
+assert.deepEqual([1, 2, 4, 1024].map((n) => L.growthValue(A2, n)), [7, 16, 46, 2100226]);
+assert.deepEqual([1, 1024].map((n) => L.growthValue(A3, n)), [6, 4098]);
+assert.equal(L.growthValue({ "n log n": 1 }, 8), 24);
+assert.equal(L.growthValue({ "n!": 1 }, 5), 120);
+assert.equal(L.growthValue({ "2^n": 1 }, 2048), Infinity);
+assert.equal(L.growthValue({ "n!": 0, n: 1 }, 2048), 2048);      // a zero coefficient never turns into NaN
+assert.equal(L.sanitize({ type: "growth", functions: [{ label: "f", terms: { toString: 1 } }] }), null);
+assert.deepEqual(L.sanitize({ type: "growth", functions: [{ label: "f", terms: { n: 1, "1": -2 } }] }).functions[0].terms, { "1": 0, n: 1 });
+
 // sanitize mirrors spec.py
 assert.equal(L.sanitize({ type: "nope" }), null);
 assert.deepEqual(L.sanitize({ type: "function_plot", kind: "polynomial", params: [1, -3, 2] }).params, [1, -3, 2, 0]);

@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -19,6 +20,9 @@ AUDIO_EXTS = ("mp3", "wav")
 MAX_FILE_BYTES = 45 * 1024 * 1024
 MAX_XML_BYTES = 50 * 1024 * 1024     # one unpacked XML part
 MAX_ZIP_BYTES = 300 * 1024 * 1024    # all parts together (zip-bomb guard)
+DOC_EXTS = ("pdf", "docx", "pptx")   # these are also read as page images
+MAX_PAGES = 80
+MAX_IMAGE_BYTES = 20 * 1024 * 1024   # all page images together; the API request limit is 32 MB
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
@@ -150,7 +154,51 @@ def _tidy(text):
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
-def extract_text(path, ext, audio_fn=None):
+def _run_tool(args, what, timeout):
+    # These tools parse an uploaded file, so they don't get any credentials from the environment.
+    env = {k: v for k, v in os.environ.items() if not re.search("TOKEN|KEY|SECRET", k)}
+    try:
+        proc = subprocess.run(args, capture_output=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        raise ValueError("%s took too long" % what)
+    if proc.returncode != 0:
+        raise ValueError("%s failed (damaged or password-protected file?)" % what)
+
+
+def page_images(path, ext):
+    """The pages of a PDF, Word file or slideshow as JPEG bytes, so code, formulas and figures can be read."""
+    ppm = shutil.which("pdftoppm")
+    if not ppm:
+        raise ValueError("pdftoppm is not installed on this machine (install poppler-utils)")
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        pdf = Path(path).resolve()
+        if ext != "pdf":
+            office = shutil.which("soffice") or shutil.which("libreoffice")
+            if not office:
+                raise ValueError("LibreOffice is not installed on this machine, so the slides can't be drawn")
+            doc = tmp / ("doc." + ext)
+            shutil.copyfile(str(path), str(doc))
+            _run_tool([office, "--headless", "-env:UserInstallation=" + (tmp / "profile").as_uri(),
+                       "--convert-to", "pdf", "--outdir", str(tmp), str(doc)], "converting the document", 300)
+            pdf = tmp / "doc.pdf"
+            if not pdf.is_file():
+                raise ValueError("converting the document failed")
+        _run_tool([ppm, "-jpeg", "-jpegopt", "quality=80", "-scale-to", "1100", "-l", str(MAX_PAGES),
+                   str(pdf), str(tmp / "page")], "drawing the pages", 240)
+        images, total = [], 0
+        for f in sorted(tmp.glob("page*.jpg"), key=lambda p: int(re.search(r"(\d+)\.jpg$", p.name).group(1))):
+            data = f.read_bytes()
+            total += len(data)
+            if total > MAX_IMAGE_BYTES:
+                break
+            images.append(data)
+    if not images:
+        raise ValueError("the document has no pages to read")
+    return images
+
+
+def extract_text(path, ext, audio_fn=None, allow_empty=False):
     """Plain text of the file at path. ext is one of SOURCE_EXTS. audio_fn replaces the real transcriber (tests)."""
     path = Path(path)
     if ext not in SOURCE_EXTS:
@@ -166,9 +214,9 @@ def extract_text(path, ext, audio_fn=None):
     else:
         text = (audio_fn or audio_text)(path)
     text = _tidy(text)
-    if not text:
+    if not text and not allow_empty:
         if ext == "pdf":
-            raise ValueError("the PDF has no selectable text (a scan?). Lemma can't read images yet")
+            raise ValueError("the PDF has no selectable text (a scan?). no page images were available")
         if ext in AUDIO_EXTS:
             raise ValueError("no speech was found in the audio")
         raise ValueError("no text was found in the file")

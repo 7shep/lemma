@@ -77,7 +77,7 @@ def source_file(path, source):
     return src, ext
 
 
-def process_note(path, doc, ask, now=None, audio_fn=None):
+def process_note(path, doc, ask, now=None, audio_fn=None, pages_fn=None):
     """Fill one pending note (doc is its parsed JSON). Returns an outcome string; writes the note's .json and, on success, .md.
 
     A note with a "source" was made from an uploaded file (<slug>.src.<ext>): its text is extracted first.
@@ -86,15 +86,21 @@ def process_note(path, doc, ask, now=None, audio_fn=None):
     now = now or datetime.datetime.now(datetime.timezone.utc)
     transcript = doc.get("transcript")
     src = None
+    images = []
     try:
         if doc.get("source") is not None:
             src, ext = source_file(path, doc["source"])
-            transcript = extract.extract_text(src, ext, audio_fn)
+            if ext in extract.DOC_EXTS:
+                images = (pages_fn or extract.page_images)(src, ext)
+            transcript = extract.extract_text(src, ext, audio_fn, allow_empty=bool(images))
+            if not transcript:
+                transcript = "(No selectable text: these notes were written from the page images.)"
         if not isinstance(transcript, str) or not transcript.strip():
             raise ValueError("transcript is empty")
         if len(transcript) > MAX_TRANSCRIPT:
             raise ValueError("transcript is longer than %d characters" % MAX_TRANSCRIPT)
-        model = validate(notebook.extract_json(ask(notebook.PROMPT + transcript + "\n</lecture>")))
+        prompt = notebook.build_prompt(transcript, images)
+        model = validate(notebook.extract_json(ask(prompt, images) if images else ask(prompt)))
         if not model["sections"]:
             raise ValueError("Claude returned no usable sections")
     except Exception as e:
@@ -158,6 +164,9 @@ def main(argv=None):
                 f.write("has_audio=%s\n" % ("true" if any(
                     isinstance(d.get("source"), dict) and d["source"].get("ext") in extract.AUDIO_EXTS
                     for _, d in pending) else "false"))
+                f.write("has_office=%s\n" % ("true" if any(
+                    isinstance(d.get("source"), dict) and d["source"].get("ext") in ("docx", "pptx")
+                    for _, d in pending) else "false"))
         return 0
 
     if args.response:
@@ -166,13 +175,15 @@ def main(argv=None):
         except OSError as e:
             print("error: %s" % e, file=sys.stderr)
             return 1
-        ask = lambda prompt: reply  # noqa: E731
+        ask = lambda prompt, images=None: reply  # noqa: E731
+        pages_fn = lambda path, ext: []  # offline: no page images
     else:
         ask = notebook.ask_llm
+        pages_fn = None
 
     for path, doc in pending:
         try:
-            outcome = process_note(path, doc, ask)
+            outcome = process_note(path, doc, ask, pages_fn=pages_fn)
         except Exception as e:  # keep going: one unwritable note must not stop the others
             outcome = "error: %s" % str(e)[:300]
         print("%s: %s" % (path.relative_to(root).as_posix(), outcome))

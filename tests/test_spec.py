@@ -144,3 +144,27 @@ class NewWidgetTests(unittest.TestCase):
         ):
             with self.subTest(bad=bad):
                 self.assertIsNone(self.check(dict(bad, type="data_structure")))
+
+
+class GrowthTests(unittest.TestCase):
+    def check(self, functions):
+        return validate(widget_doc({"type": "growth", "functions": functions}))["sections"][0]["widget"]
+
+    def test_valid_and_clamped(self):
+        w = self.check([{"label": "A2", "terms": {"n^2": 2, "n": 3, "1": -5}}])
+        self.assertEqual(w["functions"][0]["terms"], {"1": 0.0, "n": 3.0, "n^2": 2.0})
+
+    def test_rejects_bad_input(self):
+        ok = {"label": "f", "terms": {"n": 1}}
+        for bad in ([], [ok] * 5, [{"label": "", "terms": {"n": 1}}], [{"label": "f", "terms": {"sqrt n": 1}}],
+                    [{"label": "f", "terms": {"n": "1"}}], [{"label": "f", "terms": {"n": 0}}], "n"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(self.check(bad))
+
+
+class DuplicateWidgetTests(unittest.TestCase):
+    def test_a_repeated_widget_is_kept_once(self):
+        w = {"type": "tree", "kind": "bst", "values": [2, 1]}
+        section = {"heading": "H", "markdown": "m", "widget": w}
+        doc = validate({"title": "T", "sections": [section, dict(section), dict(section, widget=dict(w, values=[3]))]})
+        self.assertEqual([s["widget"] is not None for s in doc["sections"]], [True, False, True])

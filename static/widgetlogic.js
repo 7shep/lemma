@@ -113,6 +113,28 @@
     }
   }
 
+  /* ---------- growth of functions ---------- */
+
+  const factorial = (n) => { let r = 1; for (let i = 2; i <= n && r !== Infinity; i++) r *= i; return r; };
+  // In growth order. log is base 2, as in algorithm analysis.
+  const GROWTH_TERMS = {
+    "1": () => 1,
+    "log n": (n) => Math.log2(n),
+    "n": (n) => n,
+    "n log n": (n) => n * Math.log2(n),
+    "n^2": (n) => n * n,
+    "n^3": (n) => n * n * n,
+    "2^n": (n) => Math.pow(2, n),
+    "n!": (n) => factorial(n),
+  };
+  const MAX_COEFF = 1000000;
+
+  function growthValue(terms, n) {
+    let sum = 0;
+    for (const k in terms) if (terms[k]) sum += terms[k] * GROWTH_TERMS[k](n);
+    return sum;
+  }
+
   /* ---------- binary search tree ---------- */
 
   // Insert values in order. Duplicates are skipped. Returns one snapshot per value.
@@ -341,9 +363,27 @@
     return { type: "data_structure", kind: w.kind, ops };
   }
 
+  function sanitizeGrowth(w) {
+    if (!Array.isArray(w.functions) || w.functions.length < 1 || w.functions.length > 4) return null;
+    const functions = [];
+    for (const f of w.functions) {
+      if (!f || typeof f.label !== "string" || !f.label.trim() || f.label.length > 24) return null;
+      const t = f.terms;
+      if (!t || typeof t !== "object" || Array.isArray(t)) return null;
+      const keys = Object.keys(t);
+      if (!keys.length || !keys.every((k) => Object.prototype.hasOwnProperty.call(GROWTH_TERMS, k) && num(t[k]))) return null;
+      const terms = {};
+      for (const k in GROWTH_TERMS) if (keys.includes(k)) terms[k] = clamp(t[k], 0, MAX_COEFF);
+      if (!Object.values(terms).some((v) => v > 0)) return null;
+      functions.push({ label: f.label.trim(), terms });
+    }
+    return { type: "growth", functions };
+  }
+
   function sanitize(w) {
     if (!w || typeof w !== "object") return null;
     switch (w.type) {
+      case "growth": return sanitizeGrowth(w);
       case "function_plot": return sanitizeFn(w);
       case "distribution": return sanitizeDist(w);
       case "tree": return sanitizeTree(w);
@@ -356,7 +396,7 @@
   const api = {
     FN_KINDS, DIST_KINDS, DIST_RANGES, DS_OPS,
     evalFn, erf, distPdf, distCdf, distStats, distRange,
-    bstSteps, traversal, treeLayout, graphSteps, dsFrames, sanitize,
+    GROWTH_TERMS, growthValue, bstSteps, traversal, treeLayout, graphSteps, dsFrames, sanitize,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WidgetLogic = api;

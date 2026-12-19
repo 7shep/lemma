@@ -59,14 +59,19 @@ py lemma_action.py <notes_root> --response <file.json>   # offline, with a saved
 
 `ask_llm()` runs `claude` with the prompt on stdin, from an empty temporary directory, with built-in tools disabled and MCP servers not loaded (`--strict-mcp-config`).
 
+## Export to PDF
+
+On a finished note, **Export** (top right) opens the print dialog; choose **Save as PDF**. Cmd+P gives the same result. `static/print.css` leaves out the app's buttons and sliders and keeps the text, formulas, diagrams and ink; stepped diagrams still on step 0 are shown at their last step.
+
 ## Uploading files
 
 In the web app, choose a file under "Or upload a file" (PDF, Word `.docx`, slides `.pptx`, or `.mp3`/`.wav` audio, up to 40 MB). Lemma uploads it and starts the notes right away, using the class and title already chosen (the title defaults to the file name).
 
 - The browser writes `classes/<class>/lemma/<slug>.src.<ext>` and then a pending `<slug>.json` with `source: {name, ext}`. The Action finds the file from the slug and the checked extension only, never from a path in the JSON.
 - `extract.py` turns the file into text: `.docx` and `.pptx` (slides plus speaker notes) with the standard library, PDF with `pdftotext` (poppler-utils), audio with faster-whisper (`LEMMA_WHISPER_MODEL`, default `base.en`; needs `av<16`). The workflow template installs these only when needed.
+- PDF, Word and slides are also sent to Claude as page images (`pdftoppm`; Word and slides are first converted with LibreOffice), so code, formulas, tables and figures that exist only as pictures make it into the note and its widgets. Up to 80 pages / 20 MB. Claude's tools stay disabled: the images travel inside the prompt. Scanned PDFs work this way too.
 - When the note is done, the upload is deleted from the repo and its text is kept as the note's `transcript`. If it fails, the upload stays so Retry works.
-- Not supported: scanned PDFs (no text layer), images inside slides, old `.doc`/`.ppt`. Text over 120,000 characters fails with a message.
+- Not supported: old `.doc`/`.ppt`. Text over 120,000 characters fails with a message.
 - Locally: `py notebook.py lecture.pdf` works on the same file types.
 
 ## Tests
@@ -79,4 +84,4 @@ node tests/test_widgetlogic.cjs
 
 ## Status
 
-Widgets: `vector_projection`, `function_plot` (polynomial, sine, exponential, logarithm), `distribution` (normal, binomial, Poisson, exponential, uniform), `tree` (BST), `graph` (BFS/DFS), `data_structure` (stack, queue, min/max heap). The prompt in `notebook.py` lists their specs; `spec.py` validates them. Input is a `.txt` file; no audio, no live transcription. The LLM path uses the Claude Code CLI; an API-key path would go in `ask_llm()`.
+Widgets: `vector_projection`, `function_plot` (polynomial, sine, exponential, logarithm), `distribution` (normal, binomial, Poisson, exponential, uniform), `tree` (BST), `graph` (BFS/DFS), `data_structure` (stack, queue, min/max heap), `growth` (compares timing functions and Big O classes). The prompt in `notebook.py` lists their specs; `spec.py` validates them. Input is a `.txt` file; no audio, no live transcription. The LLM path uses the Claude Code CLI; an API-key path would go in `ask_llm()`.

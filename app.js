@@ -23,6 +23,7 @@ const TOKEN_HELP = "https://github.com/settings/personal-access-tokens";
 const app = document.getElementById("app");
 const crumb = document.getElementById("crumb");
 const dialog = document.getElementById("settings");
+const exportBtn = document.getElementById("exportBtn");
 const SpeechCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 let cfg = readCfg();
@@ -280,7 +281,7 @@ function backLink(href, label) {
   return el("a", { class: "linkbtn", href, "aria-label": `Back to ${label}` }, `← ${label}`);
 }
 
-function setScreen(...nodes) { app.replaceChildren(...nodes.filter(Boolean)); }   // replaceChildren(null) would print "null"
+function setScreen(...nodes) { exportBtn.hidden = true; app.replaceChildren(...nodes.filter(Boolean)); }   // replaceChildren(null) would print "null"
 
 /* ---------- routing ---------- */
 
@@ -746,7 +747,7 @@ function renderFailed(cls, slug, note, seq) {
 }
 
 // s.html comes from the notes repo, so it is untrusted. Keep only the tags render_markdown emits; drop anything else with its children.
-const SAFE_TAGS = new Set(["p", "ul", "li", "strong", "code", "h3", "h4", "h5", "h6", "div"]);
+const SAFE_TAGS = new Set(["p", "ul", "li", "strong", "code", "h3", "h4", "h5", "h6", "div", "pre"]);
 function sanitize(html) {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const out = document.createDocumentFragment();
@@ -805,8 +806,96 @@ function renderDone(cls, slug, note, seq) {
   setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls), noticeBox, toolbar, sheets);
   for (const d of widgets) window.mountWidget(d);   // widgets.js / vectors.js: DOMContentLoaded would not see this dynamic content
   renderMath(sheet0);
+  exportBtn.hidden = false;   // only a finished note can be exported
   openInk(cls, slug, sheets, sheet0, toolbar, noticeBox);
 }
+
+/* ---------- export to PDF ---------- */
+
+// The browser's print engine makes the PDF (real text, sharp formulas and diagrams). static/print.css hides the app.
+const PRINT_WIDTH = 730;   // CSS px that fit across Letter or A4 inside the 8mm margins
+let restorePrint = null;
+
+// Ink is stored at fixed spots on the note, but page breaks and hidden controls move the text in the PDF.
+// So each stroke is redrawn inside the block it was written on, and travels with it. Returns an undo function.
+function pinInk(sheet) {
+  const cv = sheet.querySelector("canvas");
+  const strokes = cv && cv.strokes ? cv.strokes() : [];
+  if (!strokes.length) return () => {};
+  const blocks = [...sheet.querySelectorAll("h1, h2, .meta, p, li, .math-block, .katex-display, .widget")]
+    .filter((b) => !b.parentElement.closest(".widget, li, p"))
+    .map((b) => ({ b, top: b.offsetTop, left: b.offsetLeft }));
+  const NS = "http://www.w3.org/2000/svg";
+  const layers = new Map();
+  for (const stroke of strokes) {
+    if (!stroke.pts.length) continue;
+    const ys = stroke.pts.map((q) => q[1]);
+    const mid = (Math.min(...ys) + Math.max(...ys)) / 2;
+    const at = blocks.filter((x) => x.top <= mid).pop() || blocks[0];
+    let svg = layers.get(at.b);
+    if (!svg) {
+      svg = document.createElementNS(NS, "svg");
+      svg.setAttribute("class", "print-ink");
+      at.b.style.position = "relative";
+      at.b.append(svg);
+      layers.set(at.b, svg);
+    }
+    const pts = stroke.pts.length === 1 ? [stroke.pts[0], stroke.pts[0]] : stroke.pts;
+    const line = document.createElementNS(NS, "polyline");
+    line.setAttribute("points", pts.map((q) => `${q[0] - at.left},${q[1] - at.top}`).join(" "));
+    line.setAttribute("stroke", stroke.color);
+    line.setAttribute("stroke-width", stroke.w);
+    svg.append(line);
+  }
+  cv.classList.add("no-print");
+  return () => {
+    for (const [b, svg] of layers) { svg.remove(); b.style.position = ""; }
+    cv.classList.remove("no-print");
+  };
+}
+
+function preparePrint() {
+  const sheets = [...app.querySelectorAll(".sheet")];
+  if (!sheets.length || restorePrint) return;
+  const title = document.title;
+  const heading = sheets[0].querySelector("h1");
+  if (heading) document.title = heading.textContent;   // the suggested file name
+
+  // A stack or graph still on step 0 is an empty picture: show its last step in the PDF.
+  const moved = [...app.querySelectorAll(".wg-stepper input[type=range]")].filter((r) => r.value === "0");
+  const step = (r, v) => { r.value = v; r.dispatchEvent(new Event("input")); };
+  moved.forEach((r) => step(r, r.max));
+
+  // Keep the on-screen width and shrink to fit, so lines wrap the same and ink stays where it was written.
+  const width = sheets[0].offsetWidth;
+  const unpin = pinInk(sheets[0]);   // measured now, while the layout is still the on-screen one
+  for (const s of sheets) {
+    s.style.padding = getComputedStyle(s).padding;
+    s.style.width = width + "px";
+    s.style.zoom = Math.min(1, PRINT_WIDTH / width);
+  }
+  // Blank ink pages with nothing on them are left out.
+  for (const s of sheets.slice(1)) {
+    const cv = s.querySelector("canvas");
+    const empty = !cv || !cv.width || !cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data.some((v) => v);
+    s.classList.toggle("no-print", empty);
+  }
+
+  restorePrint = () => {
+    document.title = title;
+    unpin();
+    for (const s of sheets) { s.style.padding = ""; s.style.width = ""; s.style.zoom = ""; s.classList.remove("no-print"); }
+    moved.forEach((r) => step(r, "0"));
+    restorePrint = null;
+  };
+}
+
+window.addEventListener("beforeprint", preparePrint);   // also covers Cmd+P
+window.addEventListener("afterprint", () => { if (restorePrint) restorePrint(); });
+exportBtn.addEventListener("click", async () => {
+  if (document.fonts) await document.fonts.ready;
+  window.print();
+});
 
 /* ---------- ink: pen, eraser, pages, saving ---------- */
 
@@ -917,6 +1006,7 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
     cv.addEventListener("pointercancel", onUp);
     sheet.append(cv);
     canvases[page] = cv;
+    cv.strokes = () => ink.pages[page] || [];   // read by the PDF export
     if (ro) ro.observe(sheet);
     fit(cv);
     paintTools();
