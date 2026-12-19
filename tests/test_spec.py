@@ -168,3 +168,50 @@ class DuplicateWidgetTests(unittest.TestCase):
         section = {"heading": "H", "markdown": "m", "widget": w}
         doc = validate({"title": "T", "sections": [section, dict(section), dict(section, widget=dict(w, values=[3]))]})
         self.assertEqual([s["widget"] is not None for s in doc["sections"]], [True, False, True])
+
+
+class CustomWidgetTests(unittest.TestCase):
+    def check(self, *blocks, **extra):
+        return validate(widget_doc(dict({"type": "custom", "blocks": list(blocks)}, **extra)))["sections"][0]["widget"]
+
+    def values(self, expr, controls=()):
+        return self.check({"kind": "values", "items": [{"label": "v", "expr": expr}]}, controls=list(controls))
+
+    def test_arithmetic_over_known_names_is_accepted(self):
+        p = {"name": "p", "min": 0, "max": 1, "step": 0.1, "value": 0.5}
+        for expr in ("p^2", "1 - (1-p)^3", "choose(5, 2)*p^2*(1-p)^3", "max(p, -p)", "sqrt(2*pi)", "e^-p", "log2(8)"):
+            with self.subTest(expr=expr):
+                self.assertIsNotNone(self.values(expr, [p]))
+
+    def test_anything_else_is_rejected(self):
+        for expr in ("__import__('os')", "open(1)", "p.real", "q + 1", "2**3", "2p", "[1]", "1 if 1 else 2",
+                     "min(1)", "sin(1, 2)", "1;2", "x + 1", "(" * 80 + "1" + ")" * 80 + "+" * 200):
+            with self.subTest(expr=expr[:30]):
+                self.assertIsNone(self.values(expr))
+
+    def test_controls_are_checked(self):
+        bad = [{"name": "x", "min": 0, "max": 1}, {"name": "sin", "min": 0, "max": 1}, {"name": "A b", "min": 0, "max": 1},
+               {"name": "k", "min": 1, "max": 1}]
+        self.assertEqual(self.check({"kind": "formula", "tex": "a"}, controls=bad)["controls"], [])
+        bad = bad[1:]
+        w = self.check({"kind": "formula", "tex": "a"}, controls=bad + [{"name": "n", "min": 1, "max": 9, "value": 99}])
+        self.assertEqual([(c["name"], c["value"]) for c in w["controls"]], [("n", 9)])
+
+    def test_bad_block_is_dropped_and_the_rest_kept(self):
+        w = self.check({"kind": "formula", "tex": "a^2"}, {"kind": "html", "html": "<script>"},
+                       {"kind": "table", "columns": ["a"], "rows": [["1", "2"]]})
+        self.assertEqual([b["kind"] for b in w["blocks"]], ["formula"])
+        self.assertIsNone(self.check({"kind": "html"}))
+
+    def test_steps_and_diagram(self):
+        w = self.check({"kind": "steps", "code": ["a", "b"], "steps": [{"text": "t", "line": 9, "cells": [3, 1], "mark": [0, 5], "vars": [["i", 0]]}]},
+                       {"kind": "diagram", "nodes": [{"id": "a"}, {"id": "b"}], "edges": [{"from": "a", "to": "b"}]})
+        step = w["blocks"][0]["steps"][0]
+        self.assertNotIn("line", step)
+        self.assertEqual((step["cells"], step["mark"], step["vars"]), (["3", "1"], [0], [["i", "0"]]))
+        self.assertEqual(w["blocks"][1]["nodes"][0], {"id": "a", "label": "a"})
+        self.assertIsNone(self.check({"kind": "diagram", "nodes": [{"id": "a"}, {"id": "b"}], "edges": [{"from": "a", "to": "z"}]}))
+
+    def test_title_and_caption_are_kept_on_every_type(self):
+        w = validate(widget_doc({"type": "tree", "kind": "bst", "values": [1], "title": "T", "caption": "C"}))["sections"][0]["widget"]
+        self.assertEqual((w["title"], w["caption"]), ("T", "C"))

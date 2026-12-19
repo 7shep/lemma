@@ -1,7 +1,9 @@
 """Validate the notes document. Anything malformed is dropped or defaulted, never raised."""
+import ast
 import math
+import re
 
-ALLOWED_WIDGETS = {"vector_projection", "function_plot", "distribution", "tree", "graph", "data_structure", "growth"}
+ALLOWED_WIDGETS = {"vector_projection", "function_plot", "distribution", "tree", "graph", "data_structure", "growth", "custom"}
 LIMIT = 10.0
 
 # kind -> number of parameters (function_plot may give fewer; the rest are zero-filled)
@@ -158,7 +160,180 @@ def _growth(w):
     return {"type": "growth", "functions": clean}
 
 
+# ---------- "custom": a widget composed from preset blocks ----------
+
+# name -> number of arguments. static/widgetlogic.js has the same list.
+EXPR_FUNCS = {"sin": 1, "cos": 1, "tan": 1, "exp": 1, "ln": 1, "log": 1, "log2": 1, "log10": 1, "sqrt": 1,
+              "abs": 1, "floor": 1, "ceil": 1, "factorial": 1, "min": 2, "max": 2, "choose": 2}
+NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,7}")
+_OPS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.USub, ast.Load)
+
+
+def _expr(v, names):
+    """The expression if it is plain arithmetic over `names`, else None. It is parsed here and never run."""
+    if not isinstance(v, str) or not v.strip() or len(v) > 160 or "**" in v or not re.fullmatch(r"[a-z0-9_+\-*/^()., ]+", v):
+        return None
+    try:
+        tree = ast.parse(v.replace("^", "**").strip(), mode="eval")
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+
+    def ok(n, depth):
+        if depth > 30:
+            return False
+        if isinstance(n, ast.Constant):
+            return type(n.value) in (int, float)
+        if isinstance(n, ast.Name):
+            return n.id in names or n.id in ("pi", "e")
+        if isinstance(n, ast.BinOp):
+            return isinstance(n.op, _OPS) and ok(n.left, depth + 1) and ok(n.right, depth + 1)
+        if isinstance(n, ast.UnaryOp):
+            return isinstance(n.op, ast.USub) and ok(n.operand, depth + 1)
+        if isinstance(n, ast.Call):
+            return (isinstance(n.func, ast.Name) and EXPR_FUNCS.get(n.func.id) == len(n.args) and not n.keywords
+                    and all(ok(a, depth + 1) for a in n.args))
+        return False
+
+    return v.strip() if ok(tree.body, 0) else None
+
+
+def _text(v, limit):
+    """A short string (numbers are turned into text), or None."""
+    if _num(v):
+        v = "%g" % v
+    if not isinstance(v, str) or not v.strip() or len(v) > limit:
+        return None
+    return v.strip()
+
+
+def _list(v, lo, hi):
+    return v if isinstance(v, list) and lo <= len(v) <= hi else None
+
+
+def _controls(raw):
+    out, names = [], set()
+    for c in (raw if isinstance(raw, list) else [])[:4]:
+        if not isinstance(c, dict):
+            continue
+        name, lo, hi, step = c.get("name"), c.get("min"), c.get("max"), c.get("step", 1)
+        if (not isinstance(name, str) or not NAME_RE.fullmatch(name) or name in names or name in ("x", "pi", "e")
+                or name in EXPR_FUNCS or not all(_num(n) for n in (lo, hi, step)) or not lo < hi or step <= 0):
+            continue
+        value = c.get("value", lo)
+        value = max(lo, min(hi, value)) if _num(value) else lo
+        names.add(name)
+        out.append({"name": name, "label": _text(c.get("label"), 40) or name, "min": lo, "max": hi, "step": step, "value": value})
+    return out
+
+
+def _block_formula(b, names):
+    tex = _text(b.get("tex"), 400)
+    return tex and {"kind": "formula", "tex": tex}
+
+
+def _block_values(b, names):
+    items = []
+    for i in _list(b.get("items"), 1, 6) or []:
+        label = _text(i.get("label"), 40) if isinstance(i, dict) else None
+        expr = _expr(i.get("expr"), names) if label else None
+        if not expr:
+            return None
+        items.append({"label": label, "expr": expr, "unit": _text(i.get("unit"), 12) or ""})
+    return items and {"kind": "values", "items": items}
+
+
+def _block_plot(b, names):
+    axis = b.get("x")
+    if not isinstance(axis, dict) or not _num(axis.get("min")) or not _num(axis.get("max")) or not axis["min"] < axis["max"]:
+        return None
+    series = []
+    for s in _list(b.get("series"), 1, 4) or []:
+        label = _text(s.get("label"), 40) if isinstance(s, dict) else None
+        expr = _expr(s.get("expr"), names | {"x"}) if label else None
+        if not expr:
+            return None
+        series.append({"label": label, "expr": expr})
+    return series and {"kind": "plot", "x": {"min": axis["min"], "max": axis["max"], "label": _text(axis.get("label"), 24) or "x"},
+                       "series": series}
+
+
+def _block_table(b, names):
+    columns = [_text(c, 60) for c in _list(b.get("columns"), 1, 6) or []]
+    rows = _list(b.get("rows"), 1, 16)
+    if not columns or None in columns or not rows:
+        return None
+    clean = []
+    for r in rows:
+        if not isinstance(r, list) or len(r) != len(columns):
+            return None
+        clean.append([_text(c, 120) or "" for c in r])
+    return {"kind": "table", "columns": columns, "rows": clean}
+
+
+def _block_steps(b, names):
+    code = b.get("code", [])
+    if not isinstance(code, list) or len(code) > 30 or not all(isinstance(x, str) and len(x) <= 120 for x in code):
+        return None
+    steps = []
+    for s in _list(b.get("steps"), 1, 30) or []:
+        text = _text(s.get("text"), 240) if isinstance(s, dict) else None
+        if not text:
+            return None
+        step = {"text": text}
+        line = s.get("line")
+        if isinstance(line, int) and not isinstance(line, bool) and 1 <= line <= len(code):
+            step["line"] = line
+        cells = _list(s.get("cells"), 1, 16)
+        if cells:
+            step["cells"] = [_text(c, 10) or "" for c in cells]
+            step["mark"] = [m for m in (s.get("mark") if isinstance(s.get("mark"), list) else [])
+                            if isinstance(m, int) and not isinstance(m, bool) and 0 <= m < len(cells)]
+        pairs = [[_text(p[0], 24), _text(p[1], 40)] for p in (s.get("vars") if isinstance(s.get("vars"), list) else [])[:8]
+                 if isinstance(p, list) and len(p) == 2]
+        step["vars"] = [p for p in pairs if None not in p]
+        steps.append(step)
+    return steps and {"kind": "steps", "code": code, "steps": steps}
+
+
+def _block_diagram(b, names):
+    nodes, ids = [], set()
+    for n in _list(b.get("nodes"), 2, 14) or []:
+        nid = _text(n.get("id"), 24) if isinstance(n, dict) else None
+        label = _text(n.get("label", nid), 40) if nid else None
+        if not label or nid in ids:
+            return None
+        ids.add(nid)
+        nodes.append({"id": nid, "label": label})
+    edges = []
+    for e in (b.get("edges") if isinstance(b.get("edges"), list) else [])[:24]:
+        if not isinstance(e, dict) or e.get("from") not in ids or e.get("to") not in ids or e["from"] == e["to"]:
+            return None
+        edges.append({"from": e["from"], "to": e["to"], "label": _text(e.get("label"), 24) or ""})
+    layout = b.get("layout") if b.get("layout") in ("down", "right", "circle") else "down"
+    return nodes and {"kind": "diagram", "layout": layout, "nodes": nodes, "edges": edges}
+
+
+_BLOCKS = {"formula": _block_formula, "values": _block_values, "plot": _block_plot,
+           "table": _block_table, "steps": _block_steps, "diagram": _block_diagram}
+
+
+def _custom(w):
+    raw = w.get("blocks")
+    if not isinstance(raw, list):
+        return None
+    controls = _controls(w.get("controls"))
+    names = {c["name"] for c in controls}
+    blocks = []
+    for b in raw[:5]:
+        build = _BLOCKS.get(b.get("kind")) if isinstance(b, dict) and isinstance(b.get("kind"), str) else None
+        clean = build(b, names) if build else None
+        if clean:   # a bad block is dropped; the rest of the widget still shows
+            blocks.append(clean)
+    return {"type": "custom", "controls": controls, "blocks": blocks} if blocks else None
+
+
 _WIDGETS = {
+    "custom": _custom,
     "growth": _growth,
     "vector_projection": _vector_projection,
     "function_plot": _function_plot,
@@ -172,7 +347,13 @@ _WIDGETS = {
 def _widget(w):
     if not isinstance(w, dict) or w.get("type") not in ALLOWED_WIDGETS:
         return None
-    return _WIDGETS[w["type"]](w)
+    clean = _WIDGETS[w["type"]](w)
+    if clean:   # every widget shares the same frame: an optional title and caption
+        for key, limit in (("title", 70), ("caption", 280)):
+            text = w.get(key)
+            if isinstance(text, str) and text.strip() and len(text) <= limit:
+                clean[key] = text.strip()
+    return clean
 
 
 def _section(s):

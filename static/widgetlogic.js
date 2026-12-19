@@ -380,9 +380,121 @@
     return { type: "growth", functions };
   }
 
+  /* ---------- custom widgets: a tiny arithmetic language (no eval) ---------- */
+
+  const factorialInt = (n) => (n >= 0 && Number.isInteger(n) ? factorial(n) : NaN);
+  const EXPR_FUNCS = {
+    sin: Math.sin, cos: Math.cos, tan: Math.tan, exp: Math.exp, ln: Math.log, log: Math.log, log2: Math.log2,
+    log10: Math.log10, sqrt: Math.sqrt, abs: Math.abs, floor: Math.floor, ceil: Math.ceil, factorial: factorialInt,
+    min: Math.min, max: Math.max,
+    choose: (n, k) => (Number.isInteger(n) && Number.isInteger(k) && k >= 0 && k <= n && n <= 1000 ? Math.round(Math.exp(logChoose(n, k))) : NaN),
+  };
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+  // Returns a function (vars) -> number, or null if src is not plain arithmetic over `names`.
+  function compile(src, names) {
+    if (typeof src !== "string" || src.length > 160 || src.includes("**")) return null;
+    const tokens = src.match(/\d+\.?\d*|\.\d+|[a-z_][a-z0-9_]*|[+\-*/^(),]|\S/g);
+    if (!tokens) return null;
+    let at = 0, depth = 0;
+    const peek = () => tokens[at];
+    const take = (t) => { if (tokens[at] !== t) throw new Error("expected " + t); at++; };
+    function sum() {
+      let a = product();
+      while (peek() === "+" || peek() === "-") {
+        const op = tokens[at++], l = a, r = product();
+        a = op === "+" ? (v) => l(v) + r(v) : (v) => l(v) - r(v);
+      }
+      return a;
+    }
+    function product() {
+      let a = unary();
+      while (peek() === "*" || peek() === "/") {
+        const op = tokens[at++], l = a, r = unary();
+        a = op === "*" ? (v) => l(v) * r(v) : (v) => l(v) / r(v);
+      }
+      return a;
+    }
+    function unary() {
+      if (++depth > 30) throw new Error("too deep");
+      let out;
+      if (peek() === "-") { at++; const a = unary(); out = (v) => -a(v); }
+      else {
+        out = atom();
+        if (peek() === "^") { at++; const base = out, ex = unary(); out = (v) => Math.pow(base(v), ex(v)); }
+      }
+      depth--;
+      return out;
+    }
+    function atom() {
+      const t = tokens[at++];
+      if (t === "(") { const a = sum(); take(")"); return a; }
+      if (/^(\d|\.\d)/.test(t || "")) { const n = Number(t); return () => n; }
+      if (t === "pi") return () => Math.PI;
+      if (t === "e") return () => Math.E;
+      if (has(EXPR_FUNCS, t) && peek() === "(") {
+        const fn = EXPR_FUNCS[t], args = [];
+        take("(");
+        args.push(sum());
+        while (peek() === ",") { at++; args.push(sum()); }
+        take(")");
+        if (args.length !== (t === "min" || t === "max" || t === "choose" ? 2 : 1)) throw new Error("wrong arguments");
+        return (v) => fn(...args.map((a) => a(v)));
+      }
+      if (names.includes(t)) return (v) => v[t];
+      throw new Error("unknown name " + t);
+    }
+    try {
+      const f = sum();
+      return at === tokens.length ? f : null;
+    } catch (err) { return null; }
+  }
+
+  // spec.py has already validated this; here the browser re-checks that every part is safe and drawable.
+  function sanitizeCustom(w) {
+    if (!Array.isArray(w.blocks)) return null;
+    const controls = (Array.isArray(w.controls) ? w.controls : []).slice(0, 4).filter((c) =>
+      c && typeof c.name === "string" && /^[a-z][a-z0-9_]{0,7}$/.test(c.name) && [c.min, c.max, c.step, c.value].every(num) && c.min < c.max && c.step > 0);
+    const names = controls.map((c) => c.name);
+    const str = (v) => typeof v === "string";
+    const list = (v, hi) => Array.isArray(v) && v.length > 0 && v.length <= hi;
+    const ok = {
+      formula: (b) => str(b.tex),
+      values: (b) => list(b.items, 6) && b.items.every((i) => i && str(i.label) && compile(i.expr, names)),
+      plot: (b) => b.x && num(b.x.min) && num(b.x.max) && b.x.min < b.x.max && list(b.series, 4) && b.series.every((q) => q && str(q.label) && compile(q.expr, names.concat("x"))),
+      table: (b) => list(b.columns, 6) && list(b.rows, 16) && b.rows.every(Array.isArray),
+      steps: (b) => Array.isArray(b.code) && list(b.steps, 30) && b.steps.every((q) => q && str(q.text)),
+      diagram: (b) => list(b.nodes, 14) && Array.isArray(b.edges) && b.nodes.every((n) => n && str(n.id) && str(n.label))
+        && b.edges.every((e) => e && b.nodes.some((n) => n.id === e.from) && b.nodes.some((n) => n.id === e.to)),
+    };
+    const blocks = w.blocks.slice(0, 5).filter((b) => b && has(ok, b.kind) && ok[b.kind](b));
+    return blocks.length ? { type: "custom", controls, blocks } : null;
+  }
+
+  // Positions for a diagram. "down" and "right" layer nodes by distance from the sources; cycles are fine.
+  function layers(nodes, edges) {
+    const depth = new Map();
+    const into = new Set(edges.map((e) => e.to));
+    const queue = nodes.filter((n) => !into.has(n.id)).map((n) => n.id);
+    if (!queue.length) queue.push(nodes[0].id);
+    queue.forEach((id) => depth.set(id, 0));
+    const walk = () => {
+      while (queue.length) {
+        const u = queue.shift();
+        for (const e of edges) if (e.from === u && !depth.has(e.to)) { depth.set(e.to, depth.get(u) + 1); queue.push(e.to); }
+      }
+    };
+    walk();
+    for (const n of nodes) if (!depth.has(n.id)) { depth.set(n.id, 0); queue.push(n.id); walk(); }
+    const out = [];
+    for (const n of nodes) (out[depth.get(n.id)] = out[depth.get(n.id)] || []).push(n.id);
+    return out.filter(Boolean);
+  }
+
   function sanitize(w) {
     if (!w || typeof w !== "object") return null;
     switch (w.type) {
+      case "custom": return sanitizeCustom(w);
       case "growth": return sanitizeGrowth(w);
       case "function_plot": return sanitizeFn(w);
       case "distribution": return sanitizeDist(w);
@@ -396,7 +508,7 @@
   const api = {
     FN_KINDS, DIST_KINDS, DIST_RANGES, DS_OPS,
     evalFn, erf, distPdf, distCdf, distStats, distRange,
-    GROWTH_TERMS, growthValue, bstSteps, traversal, treeLayout, graphSteps, dsFrames, sanitize,
+    compile, layers, GROWTH_TERMS, growthValue, bstSteps, traversal, treeLayout, graphSteps, dsFrames, sanitize,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WidgetLogic = api;

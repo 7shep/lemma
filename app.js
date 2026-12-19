@@ -785,17 +785,20 @@ function renderDone(cls, slug, note, seq) {
       sheet0.append(body);
     }
     const w = s.widget;
+    let d = null;
     if (w && w.type === "vector_projection" && isVec(w.a) && isVec(w.b)) {
-      const d = el("div", { class: "widget", "data-widget": "vector_projection" });
+      d = el("div", { class: "widget", "data-widget": "vector_projection" });
       d.dataset.a = JSON.stringify(w.a);
       d.dataset.b = JSON.stringify(w.b);
-      sheet0.append(d);
-      widgets.push(d);
     } else if (w && typeof w === "object" && typeof w.type === "string" && w.type !== "vector_projection" && window.WidgetLogic.sanitize(w)) {
       // Every other widget: the spec goes in as JSON and widgets.js re-checks it before drawing.
-      const { type, ...rest } = w;
-      const d = el("div", { class: "widget", "data-widget": type });
+      const { type, title, caption, ...rest } = w;
+      d = el("div", { class: "widget", "data-widget": type });
       d.dataset.spec = JSON.stringify(rest);
+    }
+    if (d) {
+      if (typeof w.title === "string") d.dataset.title = w.title;
+      if (typeof w.caption === "string") d.dataset.caption = w.caption;
       sheet0.append(d);
       widgets.push(d);
     }

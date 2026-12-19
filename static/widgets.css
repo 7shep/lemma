@@ -33,3 +33,35 @@
 .wg-table tr.on td { background: #FCEFD2; }
 pre { overflow-x: auto; margin: 0 0 12px; padding: 10px 14px; background: #f3f4f7; border-radius: 8px; font: 13px/1.55 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
 pre code { background: none; padding: 0; font: inherit; }
+
+/* ---------- the shared frame: every widget looks the same ---------- */
+.widget { margin: 20px 0; padding: 14px 16px; border: 1px solid #E2E2DC; border-radius: 12px; background: #fff; font: 14px/1.5 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; color: #1F2328; }
+.lw-head { margin: 0 0 10px; padding-bottom: 8px; border-bottom: 1px solid #ECECE6; }
+.lw-title { font: 600 15px/1.4 Inter, system-ui, sans-serif; }
+.lw-caption { margin: 10px 0 0 !important; font-size: 13px; color: #5B6068; }
+.widget .katex { font-size: 1.05em; }
+.widget .wg-info, .widget .vp-info { font: 14px/1.5 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
+.lw-formula { margin: 4px 0; overflow-x: auto; overflow-y: hidden; }
+.lw-values { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.lw-value { flex: 1 1 130px; padding: 8px 10px; border: 1px solid #ECECE6; border-radius: 8px; background: #FAFAF8; }
+.lw-value > span { display: block; font-size: 12px; color: #5B6068; }
+.lw-value strong { font: 600 18px/1.4 ui-monospace, Consolas, monospace; }
+.lw-legend { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; font-size: 13px; font-weight: 600; }
+.lw-scroll { overflow-x: auto; }
+.lw-table { font: 13px/1.6 Inter, system-ui, sans-serif; }
+.lw-table th, .lw-table td { text-align: left; padding: 4px 10px; }
+.lw-code { margin: 4px 0 10px; padding: 8px 0; background: #F3F4F7; border-radius: 8px; overflow-x: auto; font: 13px/1.7 ui-monospace, Consolas, monospace; white-space: pre; }
+.lw-line { padding: 0 12px; }
+.lw-line.on { background: #FCEFD2; }
+.lw-no { display: inline-block; width: 2.2em; color: #8A8F98; user-select: none; }
+.lw-cells { display: flex; flex-wrap: wrap; gap: 0; margin: 6px 0; }
+.lw-cell { min-width: 44px; padding: 6px 8px 2px; text-align: center; border: 1px solid #1F2328; margin-left: -1px; }
+.lw-cell b { display: block; font-size: 15px; }
+.lw-cell small { color: #8A8F98; font-size: 11px; }
+.lw-cell.on { background: #FCEFD2; border-color: #E09F1F; position: relative; }
+.lw-vars { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.lw-vars > span { padding: 2px 8px; border-radius: 6px; background: #E8EEFD; font-size: 13px; }
+.lw-diagram { display: block; margin: 0 auto; max-width: none; max-height: none; }   /* never shrink: same text size in every diagram */
+.lw-diagram .wg-dtick { font-size: 2.4px; }
+.lw-nodelabel { font: 600 2.7px Inter, system-ui, sans-serif; fill: #1F2328; }
+.lw-chart .wg-dtick { font-size: 2px; }   /* ~13px, like the rest of the widget */

@@ -251,6 +251,7 @@
     let e = 3, k = 2;
     const W = 100, H = 58, X0 = 12, X1 = 96, Y0 = 50, Y1 = 4;
     const svg = svgRoot(`0 0 ${W} ${H}`, "How the functions grow as n doubles, on a logarithmic scale.");
+    svg.classList.add("lw-chart");
     const layer = s(svg, "g");
     // The chart stops where 2^n or n! leaves the others behind, so their curves can be compared.
     const top = Math.max(1, ...fs.map((f) => L.growthValue(f.terms, 1 << E)).filter((v) => v < 1e9), 100);
@@ -501,9 +502,205 @@
     st.go(0);
   }
 
+  /* ---------- custom: preset blocks ---------- */
+
+  const SERIES = [C.a, C.b, C.g, C.amber];
+  // Text that may hold $math$: set as text (never HTML), then typeset.
+  function rich(tag, attrs, text) {
+    const n = h(tag, attrs, String(text).replace(/`/g, ""));
+    typeset(n);
+    return n;
+  }
+  const num3 = (v) => (!Number.isFinite(v) ? "undefined" : Math.abs(v) >= 1e9 ? v.toExponential(2) : v !== 0 && Math.abs(v) < 1 ? String(Number(v.toPrecision(3))) : (Math.round(v * 1000) / 1000).toLocaleString("en-US"));
+
+  function niceStep(span, count) {
+    const raw = span / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    return [1, 2, 5, 10].map((m) => m * mag).find((v) => v >= raw);
+  }
+
+  const BLOCKS = {
+    formula(b) {
+      const n = rich("div", { class: "lw-formula" }, `$$${b.tex}$$`);
+      return { node: n };
+    },
+
+    values(b, names) {
+      const fns = b.items.map((i) => L.compile(i.expr, names));
+      const outs = b.items.map(() => h("strong", {}));
+      const node = h("div", { class: "lw-values" }, ...b.items.map((i, k) => h("div", { class: "lw-value" }, rich("span", {}, i.label), outs[k])));
+      return { node, update(v) { b.items.forEach((i, k) => { outs[k].textContent = num3(fns[k](v)) + (i.unit ? (i.unit === "%" ? "" : " ") + i.unit : ""); }); } };
+    },
+
+    plot(b, names) {
+      const fns = b.series.map((q) => L.compile(q.expr, names.concat("x")));
+      const W = 100, H = 58, X0 = 12, X1 = 96, Y0 = 50, Y1 = 4;
+      const svg = svgRoot(`0 0 ${W} ${H}`, "Graph of " + b.series.map((q) => q.label).join(", "));
+      svg.classList.add("lw-chart");
+      const clip = "wgc" + ++uid;
+      s(s(s(svg, "defs"), "clipPath", { id: clip }), "rect", { x: X0, y: Y1 - 0.5, width: X1 - X0, height: Y0 - Y1 + 1 });
+      const layer = s(svg, "g");
+      const { min, max } = b.x;
+      const sx = (x) => X0 + ((x - min) / (max - min)) * (X1 - X0);
+      const legend = h("div", { class: "lw-legend" }, ...b.series.map((q, k) => {
+        const item = rich("span", {}, q.label);
+        item.style.color = SERIES[k];
+        return item;
+      }));
+      return {
+        node: h("div", {}, svg, legend),
+        update(v) {
+          layer.replaceChildren();
+          const data = fns.map((f) => Array.from({ length: 201 }, (_, i) => {
+            const x = min + ((max - min) * i) / 200;
+            return [x, f(Object.assign({ x }, v))];
+          }));
+          const ys = data.flat().map((p) => p[1]).filter((y) => Number.isFinite(y) && Math.abs(y) < 1e12).sort((a, c) => a - c);
+          // Ignore the most extreme 2% so one blow-up near an asymptote doesn't flatten everything else.
+          let lo = ys.length ? ys[Math.floor(ys.length * 0.02)] : 0, hi = ys.length ? ys[Math.ceil(ys.length * 0.98) - 1] : 1;
+          // Show the true ends unless they are far outside the rest.
+          if (ys.length && ys[ys.length - 1] - hi <= hi - lo) hi = ys[ys.length - 1];
+          if (ys.length && lo - ys[0] <= hi - lo) lo = ys[0];
+          lo = Math.min(lo, 0);
+          if (hi <= lo) hi = lo + 1;
+          const sy = (y) => Y0 - ((y - lo) / (hi - lo)) * (Y0 - Y1);
+          const ys_ = niceStep(hi - lo, 5), xs_ = niceStep(max - min, 6);
+          for (let t = Math.ceil(lo / ys_) * ys_; t <= hi + 1e-9; t += ys_) {
+            s(layer, "line", { x1: X0, y1: sy(t), x2: X1, y2: sy(t), class: "wg-gridpx" });
+            s(layer, "text", { x: X0 - 1.5, y: sy(t) + 0.9, class: "wg-dtick", "text-anchor": "end" }, fmt(t));
+          }
+          for (let t = Math.ceil(min / xs_) * xs_; t <= max + 1e-9; t += xs_) {
+            s(layer, "text", { x: sx(t), y: Y0 + 4.2, class: "wg-dtick", "text-anchor": "middle" }, fmt(t));
+          }
+          s(layer, "line", { x1: X0, y1: sy(0), x2: X1, y2: sy(0), class: "wg-axis2" });
+          s(layer, "text", { x: X1, y: H - 0.6, class: "wg-dtick", "text-anchor": "end" }, b.x.label);
+          data.forEach((pts, k) => {
+            let d = "", pen = false;
+            for (const [x, y] of pts) {
+              if (!Number.isFinite(y) || y > hi + (hi - lo) || y < lo - (hi - lo)) { pen = false; continue; }
+              d += (pen ? "L" : "M") + sx(x).toFixed(2) + " " + sy(y).toFixed(2);
+              pen = true;
+            }
+            if (d) s(layer, "path", { d, class: "wg-curve2", stroke: SERIES[k], "clip-path": `url(#${clip})` });
+          });
+        },
+      };
+    },
+
+    table(b) {
+      const table = h("table", { class: "wg-table lw-table" }, h("tr", {}, ...b.columns.map((c) => rich("th", {}, c))),
+        ...b.rows.map((r) => h("tr", {}, ...r.map((c) => rich("td", {}, c)))));
+      return { node: h("div", { class: "lw-scroll" }, table) };
+    },
+
+    steps(b) {
+      const lines = b.code.map((c, i) => h("div", { class: "lw-line" }, h("span", { class: "lw-no" }, String(i + 1)), c));
+      const code = h("div", { class: "lw-code" }, ...lines);
+      const cells = h("div", { class: "lw-cells" });
+      const vars = h("div", { class: "lw-vars" });
+      const text = h("p", { class: "wg-info" });
+      const draw = (k) => {
+        const step = b.steps[k];
+        lines.forEach((l, i) => l.classList.toggle("on", step.line === i + 1));
+        const mark = new Set(step.mark || []);
+        cells.replaceChildren(...(step.cells || []).map((c, i) => h("div", { class: mark.has(i) ? "lw-cell on" : "lw-cell" }, h("b", {}, c), h("small", {}, String(i)))));
+        vars.replaceChildren(...(step.vars || []).map(([name, value]) => rich("span", {}, `${name} = ${value}`)));
+        text.textContent = step.text;
+        typeset(text);
+      };
+      const node = h("div", {});
+      if (b.code.length) node.append(code);
+      node.append(cells, vars, text);
+      if (b.steps.length > 1) {
+        const st = stepper(b.steps.length - 1, 0, draw);
+        node.append(st.row);
+        st.go(0);
+      } else draw(0);
+      return { node };
+    },
+
+    diagram(b) {
+      const lay = L.layers(b.nodes, b.edges);
+      const NH = 7, at = {};
+      const wide = (t) => Math.max(12, Math.min(30, t.replace(/\$/g, "").length * 1.7 + 5));
+      const NW = Math.max(...b.nodes.map((n) => wide(n.label)));
+      // A left-to-right chain too long for the card is stacked instead.
+      const right = b.layout === "right" && lay.length * (NW + 10) <= 135;
+      let W, H;
+      if (b.layout === "circle") {
+        const R = Math.max(18, (b.nodes.length * (NW + 4)) / (2 * Math.PI));
+        W = 2 * R + NW + 4; H = 2 * R + NH + 4;
+        b.nodes.forEach((n, i) => {
+          const a = -Math.PI / 2 + (2 * Math.PI * i) / b.nodes.length;
+          at[n.id] = [W / 2 + R * Math.cos(a), H / 2 + R * Math.sin(a)];
+        });
+      } else {
+        const across = Math.max(...lay.map((l) => l.length));
+        const gapA = (right ? NH : NW) + 5, gapD = (right ? NW : NH) + 10;
+        W = right ? lay.length * gapD : across * gapA;
+        H = right ? across * gapA : lay.length * gapD;
+        lay.forEach((ids, d) => ids.forEach((id, i) => {
+          const a = ((i + 0.5 + (across - ids.length) / 2) * gapA), deep = (d + 0.5) * gapD;
+          at[id] = right ? [deep, a] : [a, deep];
+        }));
+      }
+      const VW = W + 2, off = 1;
+      const svg = svgRoot(`0 0 ${VW} ${H}`, "Diagram: " + b.nodes.map((n) => n.label).join(", "));
+      svg.classList.add("lw-diagram");
+      svg.style.width = VW * 5 + "px";      // wider than the card: scroll, don't shrink
+      const mid = "wgd" + ++uid;
+      const mk = s(s(svg, "defs"), "marker", { id: mid, viewBox: "0 0 10 10", refX: "9", refY: "5", markerUnits: "userSpaceOnUse", markerWidth: "2.4", markerHeight: "2.4", orient: "auto" });
+      s(mk, "path", { d: "M0,0 L10,5 L0,10 z", fill: "#6b7280" });
+      const g = s(svg, "g", { transform: `translate(${off} 0)` });
+      for (const e of b.edges) {
+        const [x1, y1] = at[e.from], [x2, y2] = at[e.to];
+        const dx = x2 - x1, dy = y2 - y1;
+        const cut = Math.min(dx ? (NW / 2) / Math.abs(dx) : Infinity, dy ? (NH / 2) / Math.abs(dy) : Infinity);
+        s(g, "line", { x1: x1 + dx * cut, y1: y1 + dy * cut, x2: x2 - dx * cut, y2: y2 - dy * cut, class: "wg-edge2", "marker-end": `url(#${mid})` });
+        if (e.label) s(g, "text", { x: (x1 + x2) / 2 + 1, y: (y1 + y2) / 2, class: "wg-dtick" }, e.label);
+      }
+      for (const n of b.nodes) {
+        const [x, y] = at[n.id];
+        s(g, "rect", { x: x - NW / 2, y: y - NH / 2, width: NW, height: NH, rx: 1.6, fill: "#fff", stroke: C.ink });
+        // SVG text can't hold KaTeX, so show maths markers as plain characters.
+        s(g, "text", { x, y: y + 1, class: "lw-nodelabel", "text-anchor": "middle" }, n.label.replace(/\$/g, ""));
+      }
+      return { node: h("div", { class: "lw-scroll" }, svg) };
+    },
+  };
+
+  function mountCustom(el, spec) {
+    const names = spec.controls.map((c) => c.name);
+    const v = {};
+    spec.controls.forEach((c) => { v[c.name] = c.value; });
+    const parts = spec.blocks.map((b) => BLOCKS[b.kind](b, names));
+    const update = () => parts.forEach((p) => p.update && p.update(v));
+    const controls = h("div", { class: "wg-controls" }, ...spec.controls.map((c) => {
+      const sl = slider(c.label, c.min, c.max, c.step, c.value, (x) => { v[c.name] = x; update(); });
+      typeset(sl.row);
+      return sl.row;
+    }));
+    el.replaceChildren(...parts.map((p) => p.node), controls);
+    update();
+  }
+
+  /* ---------- the shared frame ---------- */
+
+  const TITLES = {
+    vector_projection: "Vector projection", function_plot: "Function plot", distribution: "Probability distribution",
+    tree: "Binary search tree", graph: "Graph search", data_structure: "Data structure", growth: "Growth of functions",
+    custom: "Interactive",
+  };
+  // Every widget gets the same header above and caption below.
+  function frame(el) {
+    if (el.querySelector(":scope > .lw-head")) return;
+    el.prepend(h("div", { class: "lw-head" }, rich("span", { class: "lw-title" }, el.dataset.title || TITLES[el.dataset.widget] || "Interactive")));
+    if (el.dataset.caption) el.append(rich("p", { class: "lw-caption" }, el.dataset.caption));
+  }
+
   /* ---------- entry point ---------- */
 
   const MOUNTS = {
+    custom: mountCustom,
     growth: mountGrowth,
     function_plot: mountFunctionPlot,
     distribution: mountDistribution,
@@ -516,19 +713,20 @@
   window.mountWidget = function (el) {
     const type = el.dataset.widget;
     if (type === "vector_projection") {
-      if (typeof window.mount === "function" || typeof mount === "function") { mount(el); return true; }
+      if (typeof window.mount === "function" || typeof mount === "function") { mount(el); frame(el); return true; }
       return false;
     }
     let spec = null;
     try { spec = L.sanitize(Object.assign({ type }, JSON.parse(el.dataset.spec || "{}"))); } catch (e) { spec = null; }
     if (!spec || !MOUNTS[spec.type]) { el.textContent = "This diagram has malformed data."; return false; }
-    try { MOUNTS[spec.type](el, spec); } catch (e) { el.textContent = "This diagram could not be drawn."; return false; }
+    try { MOUNTS[spec.type](el, spec); frame(el); } catch (e) { el.textContent = "This diagram could not be drawn."; return false; }
     return true;
   };
 
   if (typeof document !== "undefined") {
     document.addEventListener("DOMContentLoaded", () => {
       document.querySelectorAll("[data-spec]").forEach((el) => window.mountWidget(el));
+      document.querySelectorAll('[data-widget="vector_projection"]').forEach(frame);   // drawn by vectors.js
     });
   }
 })();

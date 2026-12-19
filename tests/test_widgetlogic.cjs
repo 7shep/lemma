@@ -126,4 +126,25 @@ assert.equal(L.sanitize({ type: "data_structure", kind: "stack", ops: [["enqueue
 assert.equal(L.sanitize({ type: "data_structure", kind: "stack", ops: [["push"]] }), null);
 assert.ok(L.sanitize({ type: "data_structure", kind: "min_heap", ops: [["insert", 3], ["extract"]] }));
 
+// custom widgets: the expression language
+const run = (src, v = {}) => L.compile(src, Object.keys(v))(v);
+assert.equal(run("2+3*4"), 14);
+assert.equal(run("2^3^2"), 512);                       // right associative
+assert.equal(run("-2^2"), -4);                         // same as Python's reading in spec.py
+assert.equal(run("2^-1"), 0.5);
+assert.equal(run("(1-p)^2", { p: 0.5 }), 0.25);
+assert.equal(run("choose(5,2)"), 10);
+assert.equal(run("max(3, min(9, n))", { n: 7 }), 7);
+assert.equal(run("factorial(5)"), 120);
+for (const bad of ["alert(1)", "constructor", "__proto__", "toString(1)", "a.b", "2**3", "2p", "q+1", "min(1)", "1;2", "x=1", "(".repeat(100) + "1" + ")".repeat(100)]) {
+  assert.equal(L.compile(bad, ["p"]), null, bad);
+}
+const custom = L.sanitize({ type: "custom", controls: [], blocks: [{ kind: "values", items: [{ label: "v", expr: "alert(1)" }] }, { kind: "formula", tex: "a" }] });
+assert.deepEqual(custom.blocks.map((b) => b.kind), ["formula"]);
+assert.equal(L.sanitize({ type: "custom", blocks: [] }), null);
+// diagram layering, including a cycle
+const ids = [{ id: "a" }, { id: "b" }, { id: "c" }];
+assert.deepEqual(L.layers(ids, [{ from: "a", to: "b" }, { from: "a", to: "c" }]), [["a"], ["b", "c"]]);
+assert.equal(L.layers(ids, [{ from: "a", to: "b" }, { from: "b", to: "c" }, { from: "c", to: "a" }]).flat().length, 3);
+
 console.log("test_widgetlogic.cjs: all checks passed");
