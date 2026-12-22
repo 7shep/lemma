@@ -1,6 +1,7 @@
 """Turn an uploaded file into plain text for Lemma.
 
-PDF, Word (.docx) and slides (.pptx) become text; MP3 and WAV audio become a transcript.
+PDF, Word (.docx) and slides (.pptx) become text; audio becomes a transcript.
+The text carries markers the notes can cite: "Page 3:", "Slide 3:", and "[12:30]" in transcripts.
 Standard library only, except two optional tools that the GitHub Action installs:
   - pdftotext (poppler-utils) for PDFs
   - faster-whisper for audio (model: LEMMA_WHISPER_MODEL, default base.en)
@@ -15,9 +16,10 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-SOURCE_EXTS = ("pdf", "docx", "pptx", "mp3", "wav")
-AUDIO_EXTS = ("mp3", "wav")
+AUDIO_EXTS = ("mp3", "m4a", "wav", "webm")   # m4a: iPhone Voice Memos; webm and m4a: Lemma's own recorder
+SOURCE_EXTS = ("pdf", "docx", "pptx") + AUDIO_EXTS
 MAX_FILE_BYTES = 45 * 1024 * 1024
+MAX_AUDIO_BYTES = 210 * 1024 * 1024
 MAX_XML_BYTES = 50 * 1024 * 1024     # one unpacked XML part
 MAX_ZIP_BYTES = 300 * 1024 * 1024    # all parts together (zip-bomb guard)
 DOC_EXTS = ("pdf", "docx", "pptx")   # these are also read as page images
@@ -133,7 +135,32 @@ def pdf_text(path):
         raise ValueError("reading the PDF took too long")
     if proc.returncode != 0:
         raise ValueError("couldn't read the PDF (damaged or password-protected)")
-    return proc.stdout.decode("utf-8", "replace").replace("\f", "\n")
+    return mark_pages(proc.stdout.decode("utf-8", "replace").split("\f"))
+
+
+def mark_pages(pages):
+    return "\n\n".join("Page %d:\n%s" % (i, t.strip()) for i, t in enumerate(pages, 1) if t.strip())
+
+
+def _clock(seconds):
+    m, s = divmod(int(seconds), 60)
+    return "%d:%02d:%02d" % (m // 60, m % 60, s) if m >= 60 else "%d:%02d" % (m, s)
+
+
+def timed_text(segments, every=30):
+    """[(start in seconds, text)] -> lines of about `every` seconds, each starting with its time."""
+    lines, start, words = [], 0, []
+    for at, text in segments:
+        if words and at - start >= every:
+            lines.append("[%s] %s" % (_clock(start), " ".join(words)))
+            words = []
+        if not words:
+            start = at
+        if text.strip():
+            words.append(text.strip())
+    if words:
+        lines.append("[%s] %s" % (_clock(start), " ".join(words)))
+    return "\n".join(lines)
 
 
 def audio_text(path):
@@ -144,7 +171,7 @@ def audio_text(path):
     model = WhisperModel(os.environ.get("LEMMA_WHISPER_MODEL", "base.en"), device="cpu", compute_type="int8")
     try:
         segments, _info = model.transcribe(str(path), language="en", vad_filter=True)
-        return " ".join(seg.text.strip() for seg in segments)
+        return timed_text((seg.start, seg.text) for seg in segments)
     except Exception as e:
         raise ValueError("couldn't transcribe the audio: %s" % str(e)[:150])
 
@@ -203,8 +230,9 @@ def extract_text(path, ext, audio_fn=None, allow_empty=False):
     path = Path(path)
     if ext not in SOURCE_EXTS:
         raise ValueError("unsupported file type: %s" % ext)
-    if path.stat().st_size > MAX_FILE_BYTES:
-        raise ValueError("the file is larger than %d MB" % (MAX_FILE_BYTES // 1024 // 1024))
+    limit = MAX_AUDIO_BYTES if ext in AUDIO_EXTS else MAX_FILE_BYTES
+    if path.stat().st_size > limit:
+        raise ValueError("the file is larger than %d MB" % (limit // 1024 // 1024))
     if ext == "docx":
         text = docx_text(path)
     elif ext == "pptx":

@@ -1,11 +1,12 @@
 // Pure logic for the Lemma widgets (no DOM). Node-testable; static/widgets.js draws it.
-// sanitize() mirrors spec.py: the browser re-checks every spec before drawing it.
+// sanitize() mirrors spec.py: the browser re-checks every spec before drawing it, and refuses values it can't draw
+// instead of changing them.
 (function (root) {
   "use strict";
 
-  const LIMIT = 10;
+  const BIG = 1000000;
   const num = (v) => typeof v === "number" && Number.isFinite(v);
-  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const inRanges = (params, ranges) => params.every((v, i) => v >= ranges[i][0] && v <= ranges[i][1]);
 
   /* ---------- function plots ---------- */
 
@@ -106,9 +107,12 @@
     switch (kind) {
       case "normal": return [p[0] - 4 * p[1], p[0] + 4 * p[1]];
       case "exponential": return [0, 5 / p[0]];
-      case "uniform": return [p[0] - 1, p[1] + 1];
-      case "binomial": return [0, Math.round(p[0])];
-      case "poisson": return [0, Math.max(6, Math.ceil(p[0] + 4 * Math.sqrt(p[0]) + 2))];
+      case "uniform": { const pad = p[1] - p[0] > 10 || p[1] - p[0] < 1 ? (p[1] - p[0]) / 8 : 1; return [p[0] - pad, p[1] + pad]; }
+      case "binomial": {   // for a big n, only the part where the bars are tall enough to see
+        const n = p[0], sd = Math.sqrt(n * p[1] * (1 - p[1]));
+        return n <= 50 ? [0, n] : [Math.max(0, Math.floor(n * p[1] - 4 * sd - 2)), Math.min(n, Math.ceil(n * p[1] + 4 * sd + 2))];
+      }
+      case "poisson": return [p[0] <= 20 ? 0 : Math.max(0, Math.floor(p[0] - 4 * Math.sqrt(p[0]) - 2)), Math.max(6, Math.ceil(p[0] + 4 * Math.sqrt(p[0]) + 2))];
       default: return [0, 1];
     }
   }
@@ -291,18 +295,34 @@
 
   /* ---------- sanitize: same rules as spec.py ---------- */
 
-  const int = (v, lo, hi) => (num(v) ? clamp(Math.round(v), lo, hi) : null);
+  const int = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : null);
+
+  // The plot runs over x = -10..10, so a logarithm starting past 9 would be off the page.
+  const FN_RANGES = {
+    polynomial: [[-BIG, BIG], [-BIG, BIG], [-BIG, BIG], [-BIG, BIG]],
+    sine: [[-BIG, BIG], [-20, 20], [-100, 100], [-BIG, BIG]],
+    exponential: [[-BIG, BIG], [-10, 10], [-BIG, BIG]],
+    logarithm: [[-BIG, BIG], [-BIG, 9], [-BIG, BIG]],
+  };
 
   function sanitizeFn(w) {
     const k = FN_KINDS[w.kind];
     if (!k || !Array.isArray(w.params) || w.params.length > k.arity || !w.params.every(num)) return null;
-    const params = w.params.map((v) => clamp(v, -LIMIT, LIMIT));
+    const params = w.params.slice();
     while (params.length < k.arity) params.push(0);
-    if (w.kind === "sine" && params[1] === 0) params[1] = 1;
+    if (!inRanges(params, FN_RANGES[w.kind]) || (w.kind === "sine" && params[1] === 0)) return null;
     return { type: "function_plot", kind: w.kind, params };
   }
 
   const DIST_RANGES = {
+    normal: [[-BIG, BIG], [0.0001, BIG]],
+    binomial: [[1, 1000], [0, 1]],
+    poisson: [[0.0001, 1000]],
+    exponential: [[0.0001, 10000]],
+    uniform: [[-BIG, BIG], [-BIG, BIG]],
+  };
+  // Where each slider runs when the lecture's value fits; sliderRange() widens it when it doesn't.
+  const DIST_SLIDERS = {
     normal: [[-10, 10], [0.1, 5]],
     binomial: [[1, 50], [0, 1]],
     poisson: [[0.1, 20]],
@@ -310,18 +330,35 @@
     uniform: [[-10, 10], [-10, 10]],
   };
 
+  const pow10 = (v) => Math.pow(10, Math.floor(Math.log10(v)));
+  // The next 1, 2 or 5 times a power of ten.
+  const niceCeil = (v) => [1, 2, 5, 10].map((m) => m * pow10(v)).find((x) => x >= v * (1 - 1e-12));
+  const tidy = (v) => Number(v.toPrecision(12));
+
+  // A slider's {min, max, step} that holds v exactly: a range input silently snaps a value that is off its grid.
+  function sliderRange(v, min, max, step) {
+    if (v > max) { max = niceCeil(2 * v); step = Math.max(step, pow10(max) / 100); }
+    if (v < min) {
+      if (min > 0) { min = pow10(v) / 10; step = min; }
+      else { min = -niceCeil(2 * -v); step = Math.max(step, pow10(-min) / 100); }
+    }
+    const onGrid = () => { const n = (v - min) / step; return Math.abs(n - Math.round(n)) < 1e-6; };
+    for (let i = 0; i < 8 && !onGrid(); i++) step /= 10;
+    return { min: tidy(min), max: tidy(max), step: tidy(step) };
+  }
+
   function sanitizeDist(w) {
     const k = DIST_KINDS[w.kind];
     if (!k || !Array.isArray(w.params) || w.params.length !== k.arity || !w.params.every(num)) return null;
-    const params = w.params.map((v, i) => clamp(v, DIST_RANGES[w.kind][i][0], DIST_RANGES[w.kind][i][1]));
-    if (w.kind === "binomial") params[0] = Math.round(params[0]);
+    const params = w.params.slice();
+    if (!inRanges(params, DIST_RANGES[w.kind]) || (w.kind === "binomial" && !Number.isInteger(params[0]))) return null;
     if (w.kind === "uniform" && !(params[0] < params[1])) return null;
     return { type: "distribution", kind: w.kind, params };
   }
 
   function sanitizeTree(w) {
     if (w.kind !== "bst" || !Array.isArray(w.values) || !w.values.length || w.values.length > 15) return null;
-    const values = w.values.map((v) => int(v, -99, 99));
+    const values = w.values.map((v) => int(v, -999, 999));
     return values.includes(null) ? null : { type: "tree", kind: "bst", values };
   }
 
@@ -352,7 +389,7 @@
       if (!Array.isArray(o) || !names.includes(o[0])) return null;
       const adds = o[0] === "push" || o[0] === "enqueue" || o[0] === "insert";
       if (adds) {
-        const v = int(o[1], -99, 99);
+        const v = int(o[1], -999, 999);
         if (o.length !== 2 || v === null) return null;
         ops.push([o[0], v]);
       } else {
@@ -373,8 +410,8 @@
       const keys = Object.keys(t);
       if (!keys.length || !keys.every((k) => Object.prototype.hasOwnProperty.call(GROWTH_TERMS, k) && num(t[k]))) return null;
       const terms = {};
-      for (const k in GROWTH_TERMS) if (keys.includes(k)) terms[k] = clamp(t[k], 0, MAX_COEFF);
-      if (!Object.values(terms).some((v) => v > 0)) return null;
+      for (const k in GROWTH_TERMS) if (keys.includes(k)) terms[k] = t[k];
+      if (!Object.values(terms).some((v) => v > 0) || !Object.values(terms).every((v) => v >= 0 && v <= MAX_COEFF)) return null;
       functions.push({ label: f.label.trim(), terms });
     }
     return { type: "growth", functions };
@@ -454,7 +491,7 @@
   function sanitizeCustom(w) {
     if (!Array.isArray(w.blocks)) return null;
     const controls = (Array.isArray(w.controls) ? w.controls : []).slice(0, 4).filter((c) =>
-      c && typeof c.name === "string" && /^[a-z][a-z0-9_]{0,7}$/.test(c.name) && [c.min, c.max, c.step, c.value].every(num) && c.min < c.max && c.step > 0);
+      c && typeof c.name === "string" && /^[a-z][a-z0-9_]{0,7}$/.test(c.name) && [c.min, c.max, c.step, c.value].every(num) && c.min < c.max && c.step > 0 && c.value >= c.min && c.value <= c.max);
     const names = controls.map((c) => c.name);
     const str = (v) => typeof v === "string";
     const list = (v, hi) => Array.isArray(v) && v.length > 0 && v.length <= hi;
@@ -505,8 +542,42 @@
     }
   }
 
+  // TeX as plain characters, for SVG labels, which can't hold KaTeX.
+  const SYMBOLS = {
+    Theta: "Θ", Omega: "Ω", Sigma: "Σ", Delta: "Δ", alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε",
+    theta: "θ", lambda: "λ", mu: "μ", pi: "π", sigma: "σ", phi: "φ", le: "≤", leq: "≤", ge: "≥", geq: "≥", ne: "≠", neq: "≠",
+    approx: "≈", times: "×", cdot: "·", pm: "±", to: "→", rightarrow: "→", Rightarrow: "⇒", leftarrow: "←", iff: "⇔",
+    infty: "∞", in: "∈", notin: "∉", cup: "∪", cap: "∩", subset: "⊂", subseteq: "⊆", emptyset: "∅", sum: "Σ",
+    sqrt: "√", ldots: "…", dots: "…", cdots: "⋯", lfloor: "⌊", rfloor: "⌋", lceil: "⌈", rceil: "⌉", mid: "|",
+  };
+  const SUP = { 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹", n: "ⁿ", k: "ᵏ" };
+  function plain(text) {
+    return String(text)
+      .replace(/\$/g, "")
+      .replace(/\\(?:text|mathrm|mathbf|mathit|mathcal|operatorname)\s*\{([^{}]*)\}/g, "$1")
+      .replace(/\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, (_, a, b) => [a, b].map((x) => (/^\w+$/.test(x) ? x : "(" + x + ")")).join("/"))
+      .replace(/\\(?:left|right|big|Big)(?![a-zA-Z])/g, "")
+      .replace(/\\([a-zA-Z]+)/g, (_, name) => (Object.prototype.hasOwnProperty.call(SYMBOLS, name) ? SYMBOLS[name] : name))
+      .replace(/\\[,;:! ]/g, " ")
+      .replace(/\\([{}%&#_])/g, "$1")
+      .replace(/\^(?:\{([0-9nk])\}|([0-9nk])(?![0-9a-zA-Z]))/g, (_, braced, bare) => SUP[braced || bare])
+      .replace(/([_^])\{([^{}]*)\}/g, (_, mark, x) => mark + (x.length > 1 ? "(" + x + ")" : x))
+      .trim();
+  }
+
+  // Break a label into lines of at most `width` characters, between words. A longer single word stays whole.
+  function wrap(text, width) {
+    const lines = [];
+    for (const word of String(text).split(/\s+/).filter(Boolean)) {
+      const last = lines.length - 1;
+      if (last >= 0 && lines[last].length + 1 + word.length <= width) lines[last] += " " + word;
+      else lines.push(word);
+    }
+    return lines.length ? lines : [""];
+  }
+
   const api = {
-    FN_KINDS, DIST_KINDS, DIST_RANGES, DS_OPS,
+    wrap, plain, FN_KINDS, DIST_KINDS, DIST_RANGES, DIST_SLIDERS, DS_OPS, sliderRange, niceCeil,
     evalFn, erf, distPdf, distCdf, distStats, distRange,
     compile, layers, GROWTH_TERMS, growthValue, bstSteps, traversal, treeLayout, graphSteps, dsFrames, sanitize,
   };

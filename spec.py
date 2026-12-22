@@ -1,20 +1,32 @@
-"""Validate the notes document. Anything malformed is dropped or defaulted, never raised."""
+"""Validate the notes document. Anything malformed is dropped, never raised.
+
+Numbers are never adjusted: a widget holding a value we can't draw is dropped, because a diagram that quietly
+shows a different number from the lecture is worse than no diagram.
+"""
 import ast
 import math
 import re
 
 ALLOWED_WIDGETS = {"vector_projection", "function_plot", "distribution", "tree", "graph", "data_structure", "growth", "custom"}
-LIMIT = 10.0
+BIG = 1000000.0
+MAX_COORD = 10000.0
 
 # kind -> number of parameters (function_plot may give fewer; the rest are zero-filled)
 FN_ARITY = {"polynomial": 4, "sine": 4, "exponential": 3, "logarithm": 3}
-# kind -> allowed range of each parameter, in order
+# kind -> what can be drawn for each parameter, in order (static/widgetlogic.js has the same numbers).
+# The plot runs over x = -10..10, so a logarithm starting past 9 would be off the page.
+FN_RANGES = {
+    "polynomial": [(-BIG, BIG)] * 4,
+    "sine": [(-BIG, BIG), (-20, 20), (-100, 100), (-BIG, BIG)],
+    "exponential": [(-BIG, BIG), (-10, 10), (-BIG, BIG)],
+    "logarithm": [(-BIG, BIG), (-BIG, 9), (-BIG, BIG)],
+}
 DIST_RANGES = {
-    "normal": [(-10, 10), (0.1, 5)],
-    "binomial": [(1, 50), (0, 1)],
-    "poisson": [(0.1, 20)],
-    "exponential": [(0.1, 5)],
-    "uniform": [(-10, 10), (-10, 10)],
+    "normal": [(-BIG, BIG), (0.0001, BIG)],
+    "binomial": [(1, 1000), (0, 1)],
+    "poisson": [(0.0001, 1000)],
+    "exponential": [(0.0001, 10000)],
+    "uniform": [(-BIG, BIG), (-BIG, BIG)],
 }
 DS_OPS = {
     "stack": ("push", "pop"),
@@ -25,13 +37,12 @@ DS_OPS = {
 ADDING = ("push", "enqueue", "insert")
 GROWTH_TERMS = ("1", "log n", "n", "n log n", "n^2", "n^3", "2^n", "n!")
 MAX_COEFF = 1000000.0
+MAX_PRACTICE = 12
 MAX_TREE_VALUES, MAX_GRAPH_NODES, MAX_GRAPH_EDGES, MAX_OPS = 15, 12, 30, 20
 
 
 def _coord(v):
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-        return None
-    return max(-LIMIT, min(LIMIT, float(v)))
+    return float(v) if _num(v) and abs(v) <= MAX_COORD else None
 
 
 def _vec(v):
@@ -46,10 +57,12 @@ def _num(v):
 
 
 def _int(v, lo, hi):
-    """Whole number clamped to [lo, hi], or None if v is not a finite number."""
-    if not _num(v):
-        return None
-    return max(lo, min(hi, int(round(v))))
+    """v as an int if it is a whole number within [lo, hi], else None."""
+    return int(v) if _num(v) and v == int(v) and lo <= v <= hi else None
+
+
+def _in_ranges(params, ranges):
+    return all(lo <= x <= hi for x, (lo, hi) in zip(params, ranges))
 
 
 def _vector_projection(w):
@@ -64,10 +77,9 @@ def _function_plot(w):
     params = w.get("params")
     if arity is None or not isinstance(params, list) or len(params) > arity or not all(_num(x) for x in params):
         return None
-    params = [max(-LIMIT, min(LIMIT, float(x))) for x in params]
-    params += [0.0] * (arity - len(params))
-    if w["kind"] == "sine" and params[1] == 0:
-        params[1] = 1.0
+    params = [float(x) for x in params] + [0.0] * (arity - len(params))
+    if not _in_ranges(params, FN_RANGES[w["kind"]]) or (w["kind"] == "sine" and params[1] == 0):
+        return None
     return {"type": "function_plot", "kind": w["kind"], "params": params}
 
 
@@ -76,9 +88,9 @@ def _distribution(w):
     params = w.get("params")
     if ranges is None or not isinstance(params, list) or len(params) != len(ranges) or not all(_num(x) for x in params):
         return None
-    params = [max(lo, min(hi, float(x))) for x, (lo, hi) in zip(params, ranges)]
-    if w["kind"] == "binomial":
-        params[0] = float(round(params[0]))
+    params = [float(x) for x in params]
+    if not _in_ranges(params, ranges) or (w["kind"] == "binomial" and params[0] != int(params[0])):
+        return None
     if w["kind"] == "uniform" and not params[0] < params[1]:
         return None
     return {"type": "distribution", "kind": w["kind"], "params": params}
@@ -88,7 +100,7 @@ def _tree(w):
     values = w.get("values")
     if w.get("kind") != "bst" or not isinstance(values, list) or not 1 <= len(values) <= MAX_TREE_VALUES:
         return None
-    values = [_int(v, -99, 99) for v in values]
+    values = [_int(v, -999, 999) for v in values]
     if None in values:
         return None
     return {"type": "tree", "kind": "bst", "values": values}
@@ -129,7 +141,7 @@ def _data_structure(w):
         if not isinstance(o, list) or not o or o[0] not in allowed:
             return None
         if o[0] in ADDING:
-            v = _int(o[1], -99, 99) if len(o) == 2 else None
+            v = _int(o[1], -999, 999) if len(o) == 2 else None
             if v is None:
                 return None
             clean.append([o[0], v])
@@ -153,8 +165,8 @@ def _growth(w):
             return None
         if not isinstance(terms, dict) or not terms or not all(k in GROWTH_TERMS and _num(v) for k, v in terms.items()):
             return None
-        kept = {k: max(0.0, min(MAX_COEFF, float(terms[k]))) for k in GROWTH_TERMS if k in terms}
-        if not any(kept.values()):
+        kept = {k: float(terms[k]) for k in GROWTH_TERMS if k in terms}
+        if not any(kept.values()) or not all(0 <= v <= MAX_COEFF for v in kept.values()):
             return None
         clean.append({"label": label.strip(), "terms": kept})
     return {"type": "growth", "functions": clean}
@@ -220,7 +232,8 @@ def _controls(raw):
                 or name in EXPR_FUNCS or not all(_num(n) for n in (lo, hi, step)) or not lo < hi or step <= 0):
             continue
         value = c.get("value", lo)
-        value = max(lo, min(hi, value)) if _num(value) else lo
+        if not _num(value) or not lo <= value <= hi:   # the blocks that use it are dropped with it
+            continue
         names.add(name)
         out.append({"name": name, "label": _text(c.get("label"), 40) or name, "min": lo, "max": hi, "step": step, "value": value})
     return out
@@ -258,7 +271,8 @@ def _block_plot(b, names):
 
 
 def _block_table(b, names):
-    columns = [_text(c, 60) for c in _list(b.get("columns"), 1, 6) or []]
+    # A header may be blank, like the corner of a two-way table.
+    columns = ["" if isinstance(c, str) and not c.strip() else _text(c, 60) for c in _list(b.get("columns"), 1, 6) or []]
     rows = _list(b.get("rows"), 1, 16)
     if not columns or None in columns or not rows:
         return None
@@ -299,7 +313,7 @@ def _block_diagram(b, names):
     nodes, ids = [], set()
     for n in _list(b.get("nodes"), 2, 14) or []:
         nid = _text(n.get("id"), 24) if isinstance(n, dict) else None
-        label = _text(n.get("label", nid), 40) if nid else None
+        label = _text(n.get("label", nid), 60) if nid else None
         if not label or nid in ids:
             return None
         ids.add(nid)
@@ -364,7 +378,51 @@ def _section(s):
         return None
     if not heading.strip() or not markdown.strip():
         return None
-    return {"heading": heading.strip(), "markdown": markdown, "widget": _widget(s.get("widget"))}
+    clean = {"heading": heading.strip(), "markdown": markdown, "widget": _widget(s.get("widget"))}
+    sources = _sources(s.get("sources"))
+    if sources:
+        clean["sources"] = sources
+    return clean
+
+
+TIME_RE = re.compile(r"\d{1,3}:[0-5]\d(:[0-5]\d)?")
+
+
+def _sources(raw):
+    """Where a section came from: [{"doc": 1, "page": 3}, {"doc": 2, "time": "12:30"}, {"doc": 3}]."""
+    out = []
+    for s in raw if isinstance(raw, list) else []:
+        doc = _int(s.get("doc", 1), 1, 60) if isinstance(s, dict) else None
+        if doc is None:
+            continue
+        ref, page, time = {"doc": doc}, _int(s.get("page"), 1, 5000), s.get("time")
+        if page is not None:
+            ref["page"] = page
+        elif isinstance(time, str) and TIME_RE.fullmatch(time):
+            ref["time"] = time
+        if ref not in out:
+            out.append(ref)
+    return out[:4]
+
+
+def practice(raw, headings=()):
+    """Clean practice questions. "section" (counted from 1) becomes the heading it points at."""
+    out, seen = [], set()
+    for q in raw if isinstance(raw, list) else []:
+        if not isinstance(q, dict):
+            continue
+        question, answer, hint = _text(q.get("question"), 2000), _text(q.get("answer"), 5000), _text(q.get("hint"), 600)
+        if not question or not answer or question in seen:
+            continue
+        seen.add(question)
+        item = {"question": question, "answer": answer}
+        if hint:
+            item["hint"] = hint
+        at = _int(q.get("section"), 1, len(headings)) if headings else None
+        if at and headings[at - 1]:
+            item["section"] = headings[at - 1]
+        out.append(item)
+    return out[:MAX_PRACTICE]
 
 
 def validate(doc):
@@ -374,11 +432,16 @@ def validate(doc):
     if not isinstance(title, str) or not title.strip():
         title = "Notes"
     raw = doc.get("sections")
-    sections = [s for s in (_section(x) for x in raw) if s] if isinstance(raw, list) else []
+    checked = [_section(x) for x in raw] if isinstance(raw, list) else []
+    sections = [s for s in checked if s]
     seen = []
     for s in sections:   # the same diagram twice adds nothing: keep the first
         if s["widget"] in seen:
             s["widget"] = None
         elif s["widget"]:
             seen.append(s["widget"])
-    return {"title": title.strip(), "sections": sections}
+    clean = {"title": title.strip(), "sections": sections}
+    questions = practice(doc.get("practice"), [s["heading"] if s else None for s in checked])
+    if questions:
+        clean["practice"] = questions
+    return clean

@@ -19,21 +19,24 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const COLOR = { a: "#1f6feb", b: "#d1495b", p: "#2a9d8f" };
 let widgetCount = 0;
 
-const clampCoord = (v) => Math.max(-LIMIT, Math.min(LIMIT, v));
-const round1 = (v) => Math.round(v * 10) / 10;
 const fmt = (v) => (Math.abs(v) < 0.005 ? 0 : v).toFixed(2);
 const vecText = (v) => `(${fmt(v[0])}, ${fmt(v[1])})`;
 
 function mount(el) {
   let a, b;
   try {
-    a = JSON.parse(el.dataset.a).map(clampCoord);
-    b = JSON.parse(el.dataset.b).map(clampCoord);
+    a = JSON.parse(el.dataset.a);
+    b = JSON.parse(el.dataset.b);
+    if (![...a, ...b].every(Number.isFinite)) throw new Error("not numbers");
   } catch (e) {
     el.textContent = "This diagram has malformed data.";
     return;
   }
   const uid = "vp" + ++widgetCount;
+  // One grid square is worth 1, or more when a vector is too long for the page.
+  const longest = Math.max(...a.map(Math.abs), ...b.map(Math.abs));
+  const S = longest <= LIMIT ? 1 : window.WidgetLogic.niceCeil(longest / LIMIT);
+  const snap = (v) => Math.max(-LIMIT, Math.min(LIMIT, Math.round(v * 10) / 10)) * S;
 
   const svg = document.createElementNS(SVG_NS, "svg");
   const make = (tag, attrs, parent = svg) => {
@@ -43,7 +46,7 @@ function mount(el) {
     return n;
   };
   // Math coordinates are y-up; SVG is y-down, so y is negated in pos().
-  const pos = (p) => [p[0], -p[1]];
+  const pos = (p) => [p[0] / S, -p[1] / S];
   const seg = (line, p1, p2) => {
     const [x1, y1] = pos(p1), [x2, y2] = pos(p2);
     line.setAttribute("x1", x1); line.setAttribute("y1", y1);
@@ -95,6 +98,11 @@ function mount(el) {
     "Projection of b onto a: $\\text{proj}_{\\vec a}\\,\\vec b = \\frac{\\vec a\\cdot\\vec b}{\\vec a\\cdot\\vec a}\\,\\vec a$. " +
     "Scalar: $\\text{comp}_{\\vec a}\\,\\vec b = \\frac{\\vec a\\cdot\\vec b}{\\lVert\\vec a\\rVert}$.";
   info.appendChild(formula);
+  if (S !== 1) {
+    const scale = document.createElement("p");
+    scale.textContent = `Each square is ${S} units.`;
+    info.appendChild(scale);
+  }
 
   function render() {
     const p = project(a, b);
@@ -125,7 +133,7 @@ function mount(el) {
     pt.x = e.clientX;
     pt.y = e.clientY;
     const q = pt.matrixTransform(svg.getScreenCTM().inverse());
-    return [clampCoord(round1(q.x)), clampCoord(round1(-q.y))];
+    return [snap(q.x), snap(-q.y)];
   };
   for (const [h, which] of [[handleA, "a"], [handleB, "b"]]) {
     h.addEventListener("pointerdown", (e) => {

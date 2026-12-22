@@ -30,7 +30,6 @@
 .wg-gridpx { stroke: #e6eaf0; stroke-width: 1px; vector-effect: non-scaling-stroke; }
 .wg-table { width: 100%; border-collapse: collapse; margin-top: 8px; font: 0.82rem/1.5 ui-monospace, Consolas, monospace; }
 .wg-table th, .wg-table td { padding: 1px 8px; text-align: right; border-bottom: 1px solid #eceef2; }
-.wg-table tr.on td { background: #FCEFD2; }
 pre { overflow-x: auto; margin: 0 0 12px; padding: 10px 14px; background: #f3f4f7; border-radius: 8px; font: 13px/1.55 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
 pre code { background: none; padding: 0; font: inherit; }
 

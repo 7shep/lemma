@@ -8,23 +8,28 @@ const CLASS_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const CFG_KEY = "lemma.cfg";
-const DRAFT_KEY = "lemma.draft";
+const DRAFT_KEY = "lemma.draft";   // only from older versions: moved into the recordings list
+const PEN_KEY = "lemma.pen";
 const POLL_MS = 10000;
 const POLL_LIMIT_MS = 15 * 60 * 1000;
 const SYNC_MS = 15000;
-const DRAFT_MS = 5000;
+const TEXT_SYNC_MS = 60000;   // after the last keystroke; leaving the note saves at once
 const ERASE_R = 10;
 const COLORS = [["Black", "#17191C"], ["Blue", "#2E5BE6"], ["Red", "#D23B3B"], ["Green", "#23905A"]];
-const UPLOAD_EXTS = ["pdf", "docx", "pptx", "mp3", "wav"];
-const AUDIO_EXTS = ["mp3", "wav"];
-const MAX_UPLOAD = 40 * 1024 * 1024;   // GitHub's contents API takes up to 100 MB, but base64 adds a third
+const AUDIO_EXTS = ["mp3", "m4a", "wav", "webm"];
+const UPLOAD_EXTS = ["pdf", "docx", "pptx", ...AUDIO_EXTS];
+const MAX_UPLOAD = 40 * 1024 * 1024;
+const MAX_AUDIO = 200 * 1024 * 1024;
+const PART = 20 * 1024 * 1024;   // bigger files go up in pieces: base64 adds a third, and GitHub limits one request
+const MAX_FILES = 5;
 const TOKEN_HELP = "https://github.com/settings/personal-access-tokens";
 
 const app = document.getElementById("app");
 const crumb = document.getElementById("crumb");
 const dialog = document.getElementById("settings");
 const exportBtn = document.getElementById("exportBtn");
-const SpeechCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+const N = window.NoteLogic;
+const { Store, Recorder } = window.LemmaDevice;
 
 let cfg = readCfg();
 let routeSeq = 0;
@@ -99,6 +104,11 @@ async function readFile(path) {
   if (r.status === 404) return null;
   if (!r.ok) throw new Error(`GitHub said ${r.status} reading ${path}.`);
   const j = await r.json();
+  // Over 1 MB GitHub leaves the content out of this reply. Reading that as an empty file once cost a page of ink.
+  if (j.encoding === "none" || (!j.content && j.size > 0)) {
+    const text = await readRaw(path);
+    return text === null ? null : { sha: j.sha, text };
+  }
   return { sha: j.sha, text: decodeB64(j.content || "") };
 }
 
@@ -157,6 +167,18 @@ async function listClasses() {
   return entries.filter((e) => e && e.type === "dir" && CLASS_RE.test(e.name)).map((e) => e.name).sort();
 }
 
+// A note file, from this device when GitHub's sha says it hasn't changed.
+async function readCached(path, sha) {
+  try {
+    const hit = await Store.get("cache", path);
+    if (hit && sha && hit.sha === sha) return hit.text;
+  } catch { /* no storage: just download it */ }
+  const text = await readRaw(path);
+  if (text !== null && sha) Store.put("cache", { path, sha, text }).catch(() => {});
+  return text;
+}
+
+// Every note in a class, newest first: {slug, title, status, note}. note is the parsed file, or null if unreadable.
 async function listNotes(cls) {
   const entries = await readDir(`classes/${cls}/lemma`);
   const files = entries.filter((e) => e && e.type === "file" && e.name.endsWith(".json")
@@ -164,42 +186,85 @@ async function listNotes(cls) {
   const items = await Promise.all(files.map(async (e) => {
     const slug = e.name.slice(0, -5);
     try {
-      const o = JSON.parse(await readRaw(`classes/${cls}/lemma/${e.name}`));
+      const o = JSON.parse(await readCached(`classes/${cls}/lemma/${e.name}`, e.sha));
       const known = ["pending", "done", "failed"];
-      return { slug, title: typeof o.title === "string" && o.title ? o.title : "Untitled lecture",
-        status: known.includes(o.status) ? o.status : "unreadable" };
+      if (o.todo === "practice") o.status = "done";   // the note is finished; only its extra questions are being written
+      if (o.kind === "blank") {
+        const md = entries.find((x) => x.name === slug + ".md");
+        o.text = md ? N.fromMd(await readCached(`classes/${cls}/lemma/${md.name}`, md.sha) || "") : "";
+      }
+      return { cls, slug, title: typeof o.title === "string" && o.title ? o.title : "Untitled lecture",
+        status: known.includes(o.status) ? o.status : "unreadable", note: o };
     } catch (err) {
       if (err.auth) throw err;
-      return { slug, title: slug, status: "unreadable" };
+      return { cls, slug, title: slug, status: "unreadable", note: null };
     }
   }));
   return items.sort((a, b) => (a.slug < b.slug ? 1 : a.slug > b.slug ? -1 : 0));
 }
 
-/* ---------- notes ---------- */
-
-function slugify(s) {
-  return String(s).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50).replace(/-+$/, "");
+async function createClass(name) {
+  const cls = N.classSlug(name);
+  if (!CLASS_RE.test(cls)) throw new Error("Type a class name, like CISC 221.");
+  if ((await listClasses()).includes(cls)) throw new Error(`${cls} already exists.`);
+  const res = await putFile(`classes/${cls}/README.md`, `# ${name.trim()}\n`, null, `lemma: new class ${cls}`);
+  if (res.conflict) throw new Error(`${cls} already exists.`);
+  return cls;
 }
+
+/* ---------- notes ---------- */
 
 function todayStr() {
   const d = new Date(), p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-// Writes a pending note under a free slug (adds -2, -3, ... when the name is taken).
-async function createNote(cls, title, transcript) {
-  const base = `${todayStr()}-${slugify(title) || "lecture"}`;
+const noteHref = (cls, slug) => `#/n/${encodeURIComponent(cls)}/${encodeURIComponent(slug)}`;
+const classHref = (cls) => `#/c/${encodeURIComponent(cls)}`;
+const extOf = (name) => (name.match(/\.([A-Za-z0-9]+)$/) || [, ""])[1].toLowerCase();
+
+// Writes a new note under a free name (adds -2, -3, ... when it is taken). before(slug) runs first, for its uploads.
+async function createNote(cls, title, fallback, fields, before) {
+  const base = `${todayStr()}-${N.slugify(title) || fallback}`;
   for (let n = 1; n <= 99; n++) {
     const slug = n === 1 ? base : `${base}-${n}`;
     const path = `classes/${cls}/lemma/${slug}.json`;
     if (await readFile(path)) continue;
-    const obj = { status: "pending", title, transcript, created: new Date().toISOString() };
-    const res = await putFile(path, JSON.stringify(obj, null, 2) + "\n", null, `lemma: notes for ${cls}/${slug}`);
-    if (!res.conflict) return { slug };
+    const undo = before ? await before(slug) : null;
+    if (undo === false) continue;   // a leftover upload already has this name
+    const obj = Object.assign({ status: "pending", title, created: new Date().toISOString() }, fields);
+    try {
+      const res = await putFile(path, JSON.stringify(obj, null, 2) + "\n", null, `lemma: notes for ${cls}/${slug}`);
+      if (!res.conflict) return slug;
+    } catch (e) {
+      if (undo) await undo();
+      throw e;
+    }
+    if (undo) await undo();
   }
   throw new Error("Couldn't find a free file name for these notes. Try a different title.");
+}
+
+// Uploads files as <slug>.src1.<ext>, .src2, ... Returns a function that removes them again, or false if a name is taken.
+async function uploadFiles(cls, slug, files, progress) {
+  const up = [];
+  const undo = async () => { for (const [path, sha] of up) await deleteFile(path, sha, `lemma: remove unused upload for ${cls}/${slug}`).catch(() => {}); };
+  const total = files.reduce((n, f) => n + f.blob.size, 0) || 1;
+  let sent = 0;
+  try {
+    for (const [i, f] of files.entries()) {
+      for (let k = 0; k < f.parts; k++) {
+        progress(Math.round((100 * sent) / total));
+        const piece = f.parts === 1 ? f.blob : f.blob.slice(k * PART, (k + 1) * PART);
+        const path = `classes/${cls}/lemma/${slug}.src${i + 1}.${f.ext}${f.parts === 1 ? "" : ".p" + (k + 1)}`;
+        const res = await putBytes(path, await readAsBase64(piece), `lemma: upload for ${cls}/${slug}`);
+        if (res.conflict) { await undo(); return false; }
+        up.push([path, res.sha]);
+        sent += piece.size;
+      }
+    }
+  } catch (e) { await undo(); throw e; }
+  return undo;
 }
 
 // Quick check that the file really is what its extension says, before uploading megabytes.
@@ -208,35 +273,11 @@ async function sniff(file, ext) {
   const ascii = String.fromCharCode(...head);
   if (ext === "pdf") return ascii.startsWith("%PDF");
   if (ext === "docx" || ext === "pptx") return ascii.startsWith("PK");
+  if (ext === "m4a") return ascii.slice(4, 8) === "ftyp";
+  if (ext === "webm") return head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3;
   if (ext === "wav") return ascii.startsWith("RIFF") && ascii.slice(8, 12) === "WAVE";
   if (ext === "mp3") return ascii.startsWith("ID3") || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0);
   return false;
-}
-
-// Uploads the file, then writes a pending note that points at it. The Action extracts the text and writes the notes.
-async function createUploadNote(cls, title, file, ext) {
-  const stem = file.name.replace(/\.[^.]*$/, "");
-  const name = title || stem;
-  const base = `${todayStr()}-${slugify(name) || "upload"}`;
-  const content = await readAsBase64(file);
-  for (let n = 1; n <= 99; n++) {
-    const slug = n === 1 ? base : `${base}-${n}`;
-    const path = `classes/${cls}/lemma/${slug}.json`;
-    if (await readFile(path)) continue;
-    const srcPath = `classes/${cls}/lemma/${slug}.src.${ext}`;
-    const up = await putBytes(srcPath, content, `lemma: upload ${file.name} for ${cls}/${slug}`);
-    if (up.conflict) continue;
-    const obj = { status: "pending", title: name, source: { name: file.name.slice(0, 120), ext }, created: new Date().toISOString() };
-    try {
-      const res = await putFile(path, JSON.stringify(obj, null, 2) + "\n", null, `lemma: notes for ${cls}/${slug}`);
-      if (!res.conflict) return { slug };
-    } catch (e) {
-      await deleteFile(srcPath, up.sha, `lemma: remove unused upload for ${cls}/${slug}`).catch(() => {});
-      throw e;
-    }
-    await deleteFile(srcPath, up.sha, `lemma: remove unused upload for ${cls}/${slug}`).catch(() => {});
-  }
-  throw new Error("Couldn't find a free file name for these notes. Try a different title.");
 }
 
 function isVec(v) {
@@ -281,6 +322,47 @@ function backLink(href, label) {
   return el("a", { class: "linkbtn", href, "aria-label": `Back to ${label}` }, `← ${label}`);
 }
 
+// A small form in a dialog. fields is DOM; submit() may throw, and its error is shown in the dialog.
+function ask(title, fields, action, submit) {
+  const box = el("div", { "aria-live": "polite" });
+  const ok = el("button", { class: "btn primary", type: "submit" }, action);
+  const d = el("dialog", { class: "dialog", "aria-label": title }, el("form", { class: "field", novalidate: true, onsubmit: async (ev) => {
+    ev.preventDefault();
+    ok.disabled = true;
+    showNotice(box, null);
+    try { await submit(); d.close(); } catch (e) { showNotice(box, e); ok.disabled = false; }
+  } }, el("h2", {}, title), ...fields, box,
+    el("div", { class: "actions" }, el("button", { class: "btn", type: "button", onclick: () => d.close() }, "Cancel"), ok)));
+  d.addEventListener("close", () => d.remove());
+  document.body.append(d);
+  d.showModal();
+}
+
+function newClass(done) {
+  const name = el("input", { id: "newclass", autocomplete: "off", placeholder: "e.g. CISC 221" });
+  const hint = el("p", { class: "hint" }, "Makes a folder for it in your notes repo.");
+  name.addEventListener("input", () => { const s = N.classSlug(name.value); hint.textContent = s ? `Folder: classes/${s}` : "Makes a folder for it in your notes repo."; });
+  ask("New class", [el("label", { for: "newclass" }, "Class"), name, hint], "Add class", async () => done(await createClass(name.value)));
+}
+
+function newBlank(classes, cls) {
+  const sel = classSelect(classes, cls);
+  sel.id = "blankcls";
+  const title = el("input", { id: "blanktitle", autocomplete: "off", placeholder: "e.g. Tutorial 3" });
+  ask("New blank note", [el("label", { for: "blankcls" }, "Class"), sel, el("label", { for: "blanktitle" }, "Title"), title], "Create", async () => {
+    if (!sel.value) throw new Error("Pick a class first.");
+    if (!title.value.trim()) throw new Error("Give the note a title.");
+    const slug = await createNote(sel.value, title.value.trim(), "note", { status: "done", kind: "blank" });
+    location.hash = noteHref(sel.value, slug);
+  });
+}
+
+// Nothing is chosen for you: a preselected class is how notes end up in the wrong folder.
+function classSelect(classes, cls) {
+  return el("select", {}, el("option", { value: "", disabled: true, selected: !cls }, classes.length ? "Pick a class" : "No classes yet"),
+    ...classes.map((c) => el("option", { value: c, selected: c === cls }, c)));
+}
+
 function setScreen(...nodes) { exportBtn.hidden = true; app.replaceChildren(...nodes.filter(Boolean)); }   // replaceChildren(null) would print "null"
 
 /* ---------- routing ---------- */
@@ -293,6 +375,8 @@ function parseRoute() {
   if (m && CLASS_RE.test(dec(m[1]))) return { name: "class", cls: dec(m[1]) };
   m = h.match(/^#\/n\/([^/]+)\/([^/]+)$/);
   if (m && CLASS_RE.test(dec(m[1])) && SLUG_RE.test(dec(m[2]))) return { name: "note", cls: dec(m[1]), slug: dec(m[2]) };
+  m = h.match(/^#\/p\/([^/]+)(?:\/([^/]+))?$/);
+  if (m && CLASS_RE.test(dec(m[1])) && (!m[2] || SLUG_RE.test(dec(m[2])))) return { name: "practice", cls: dec(m[1]), slug: m[2] ? dec(m[2]) : "" };
   return { name: "home" };
 }
 
@@ -309,6 +393,7 @@ async function route() {
   app.classList.toggle("bleed", r.name === "note");
   if (r.name === "class") { crumb.textContent = r.cls; return renderClass(r.cls, seq); }
   if (r.name === "note") { crumb.textContent = r.cls; return renderNote(r.cls, r.slug, seq); }
+  if (r.name === "practice") { crumb.textContent = r.cls; return renderPractice(r.cls, r.slug, seq); }
   crumb.textContent = "";
   return renderHome(seq);
 }
@@ -364,277 +449,426 @@ function renderSetup() {
     el("p", { class: "hint" }, "Lemma writes your lecture notes into a GitHub repo of your choice."), form);
 }
 
-/* ---------- home: record or paste, pick a class ---------- */
+/* ---------- recording: a bar above every screen, so opening a note doesn't stop the lecture ---------- */
 
-function readDraft() {
-  try {
-    const d = JSON.parse(localStorage.getItem(DRAFT_KEY));
-    return d && typeof d.text === "string" && d.text.trim() ? d : null;
-  } catch { return null; }
+const live = document.getElementById("live");
+const recorder = new Recorder((event, data) => {
+  if (event === "tick") live.querySelector(".timer").textContent = clock(data.seconds);
+  else if (event === "text") {
+    live.querySelector(".final").textContent = data.text;
+    live.querySelector(".interim").textContent = data.interim ? " " + data.interim : "";
+    const box = live.querySelector(".text");
+    box.scrollTop = box.scrollHeight;
+  } else if (event === "warn") showNotice(live.querySelector(".warn"), data);
+  else if (event === "end") {
+    live.hidden = true;
+    pendingRec = data.rec;
+    if (data.reason) alertHome = `${data.reason} Everything up to ${clock(data.rec.seconds)} is saved below. Start again to keep going, then add both recordings to one note.`;
+    if (parseRoute().name === "home") route(); else location.hash = "#/";
+  }
+});
+let pendingRec = null, alertHome = "", starting = false;
+live.querySelector("button").addEventListener("click", () => recorder.stop());
+window.addEventListener("beforeunload", (e) => { if (recorder.rec) e.preventDefault(); });
+
+function clock(s) {
+  const p = (n) => String(n).padStart(2, "0");
+  return (s >= 3600 ? Math.floor(s / 3600) + ":" : "") + p(Math.floor(s / 60) % 60) + ":" + p(s % 60);
 }
 
+async function startRecording(cls) {
+  if (recorder.rec || starting) return;
+  starting = true;
+  live.querySelector(".final").textContent = live.querySelector(".interim").textContent = "";
+  live.querySelector(".timer").textContent = clock(0);
+  showNotice(live.querySelector(".warn"), null);
+  try {
+    await recorder.start(cls);
+    live.hidden = false;
+  } catch (e) {
+    throw new Error(e && e.name === "NotAllowedError" ? "Microphone access was blocked. Allow it for this site in your browser, or record with another app and add the file below."
+      : `Couldn't start recording: ${(e && e.message) || "no microphone was found"}`);
+  } finally { starting = false; }
+}
+
+// A lecture left over from an older version of Lemma, which kept one draft in localStorage.
+async function moveOldDraft() {
+  try {
+    const d = JSON.parse(localStorage.getItem(DRAFT_KEY));
+    if (d && typeof d.text === "string" && d.text.trim()) {
+      const when = d.saved || new Date().toISOString();
+      await Store.put("recs", { id: "draft-" + when, started: when, seconds: 0, text: d.text, mime: "", bytes: 0, cls: "", sent: "" });
+    }
+    localStorage.removeItem(DRAFT_KEY);
+  } catch { /* leave it where it is */ }
+}
+
+/* ---------- home ---------- */
+
+function recLabel(rec) {
+  const words = rec.text ? rec.text.split(/\s+/).filter(Boolean).length : 0;
+  const when = new Date(rec.started).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return `${when} · ${rec.bytes ? `${clock(rec.seconds)}, ${Math.max(0.1, rec.bytes / 1048576).toFixed(1)} MB` : `about ${words} words`}`;
+}
+const recExt = (rec) => (/mp4|m4a|aac/.test(rec.mime) ? "m4a" : "webm");
+
 function renderHome(seq) {
-  let rec = null, recording = false, final = "", interim = "", startedAt = 0, lastStart = 0, quick = 0;
-  let draftTimer = null, clock = null, bannerHidden = false;
+  let attached = [];   // {file} or {rec, useText}
+  let classes = [];
+  const homeBox = el("div"), recBox = el("div"), composeBox = el("div", { "aria-live": "polite" });
 
-  const banner = el("div");
-  const speechBox = el("div");
-  const homeBox = el("div");
-
-  const liveFinal = el("span");
-  const liveInterim = el("span", { class: "interim" });
-  const timer = el("span", { class: "timer" }, "00:00");
-  const stopBtn = el("button", { class: "btn", type: "button", onclick: () => endRecording() }, "Stop");
-  const live = el("section", { class: "live", hidden: true, "aria-label": "Lecture in progress" },
-    el("div", { class: "top" }, el("span", { class: "dot", "aria-hidden": "true" }),
-      el("b", {}, "Listening"), timer, stopBtn),
-    el("div", { class: "text" }, liveFinal, liveInterim));
-
-  const recBtn = el("button", { class: "recbtn", type: "button", "aria-label": "Start lecture", onclick: () => startRecording() },
-    el("span", { "aria-hidden": "true" }));
-  const ta = el("textarea", { id: "ta", rows: "6", placeholder: "Paste a lecture transcript, or type a topic such as Dijkstra's algorithm" });
-  const sel = el("select", { id: "cls" }, el("option", { value: "", disabled: true, selected: true }, "Loading classes…"));
+  const recBtn = el("button", { class: "recbtn", type: "button", "aria-label": "Start lecture", disabled: !!recorder.rec, onclick: async () => {
+    showNotice(homeBox, "Waiting for the microphone. If your browser asks, choose Allow. If this message stays, reload the page.", "info");
+    recBtn.disabled = true;
+    try { await startRecording(sel.value); showNotice(homeBox, null); } catch (e) { recBtn.disabled = false; showNotice(homeBox, e); }
+  } }, el("span", { "aria-hidden": "true" }));
+  const ta = el("textarea", { id: "ta", rows: "5", placeholder: "Paste a lecture transcript, or type a topic such as Dijkstra's algorithm" });
+  let sel = classSelect([], "");
+  const selBox = el("div", {}, el("label", { for: "cls" }, "Class"), sel);
   const ttl = el("input", { id: "ttl", autocomplete: "off", placeholder: "Optional, e.g. Heaps and priority queues" });
-  const composeBox = el("div", { "aria-live": "polite" });
-  const fileIn = el("input", { id: "file", type: "file", accept: UPLOAD_EXTS.map((x) => "." + x).join(","),
-    onchange: () => uploadNotes() });
-  const make = el("button", { class: "btn primary", type: "button", disabled: true, onclick: () => makeNotes() }, "Make notes");
+  const fileIn = el("input", { id: "file", type: "file", multiple: true, class: "sr-only", accept: UPLOAD_EXTS.map((x) => "." + x).join(",") + ",audio/mp4,audio/x-m4a", onchange: () => addFiles() });
+  const chips = el("ul", { class: "chips" });
+  const make = el("button", { class: "btn primary", type: "button", onclick: () => makeNotes() }, "Make notes");
   const compose = el("section", { class: "card compose", "aria-label": "Make notes" },
-    el("label", { for: "ta" }, "Paste a transcript or type a topic"), ta,
-    el("div", { class: "row" },
-      el("div", {}, el("label", { for: "cls" }, "Class"), sel),
-      el("div", {}, el("label", { for: "ttl" }, "Title"), ttl),
-      make),
-    el("p", { class: "hint" }, "Live transcript fills this box when you stop. Notes appear on the note page within a couple of minutes."),
-    el("label", { for: "file" }, "Or upload a file"), fileIn,
-    el("p", { class: "hint" }, "PDF, Word (.docx), slides (.pptx), or MP3/WAV audio, up to 40 MB. Lemma starts as soon as you choose a file, using the class and title above. Audio takes longer to transcribe."),
+    el("label", { for: "file" }, "Slides, documents and recordings"),
+    chips,
+    el("label", { class: "btn filebtn", for: "file" }, "Add files"), fileIn,
+    el("p", { class: "hint" }, "Add the slides and the recording together and Lemma writes one note from both. PDF, .docx, .pptx up to 40 MB; .m4a (Voice Memos), .mp3, .wav up to 200 MB."),
+    el("label", { for: "ta" }, "Transcript, topic, or your own notes"), ta,
+    el("div", { class: "row" }, selBox, el("div", {}, el("label", { for: "ttl" }, "Title"), ttl), make),
     composeBox);
-
   const folders = el("div", { class: "folders" });
   const folderBox = el("div", { "aria-live": "polite" });
+  const results = el("div", { "aria-live": "polite" });
 
-  function paintDraft() {
-    banner.replaceChildren();
-    const d = readDraft();
-    if (!d || bannerHidden || recording) return;
-    const words = d.text.split(/\s+/).filter(Boolean).length;
-    const when = d.saved ? new Date(d.saved).toLocaleString() : "earlier";
-    banner.append(el("div", { class: "card draft", role: "status" },
-      el("span", {}, `Unsent lecture from ${when}, about ${words} words.`),
-      el("span", { style: "display:flex;gap:8px;flex-wrap:wrap" },
-        el("button", { class: "btn primary", type: "button", onclick: () => {
-          ta.value = d.text; bannerHidden = true; paintDraft(); ta.focus();
-        } }, "Continue"),
-        el("button", { class: "btn danger", type: "button", onclick: () => {
-          localStorage.removeItem(DRAFT_KEY); paintDraft();
-        } }, "Discard"))));
+  function setClasses(list, chosen) {
+    classes = list;
+    const next = classSelect(list, chosen || sel.value);
+    next.id = "cls";
+    sel.replaceWith(next);
+    sel = next;
+  }
+  sel.id = "cls";
+
+  function paintChips() {
+    chips.replaceChildren(...attached.map((a, i) => el("li", {},
+      el("span", {}, a.file ? a.file.name : `Recording, ${recLabel(a.rec)}`),
+      a.rec && a.rec.bytes && a.rec.text ? el("label", { class: "check" }, el("input", { type: "checkbox", checked: a.useText, onchange: (e) => { a.useText = e.target.checked; } }), "Use the live transcript (faster, less accurate)") : null,
+      el("button", { class: "linkbtn", type: "button", "aria-label": "Remove", onclick: () => { attached.splice(i, 1); paintChips(); } }, "Remove"))));
+    chips.hidden = !attached.length;
   }
 
-  function saveDraft() {
-    if (!final.trim()) return;
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ text: final.trim(), saved: new Date().toISOString() })); } catch { /* storage full */ }
-  }
-
-  function paintLive() {
-    liveFinal.textContent = final;
-    liveInterim.textContent = interim ? " " + interim : "";
-  }
-
-  function tick() {
-    const s = Math.floor((Date.now() - startedAt) / 1000);
-    timer.textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
-  }
-
-  // Runs when recognition has really stopped (or we stopped it): show the transcript in the compose box.
-  function finishUI() {
-    clearInterval(draftTimer); clearInterval(clock); draftTimer = clock = null;
-    saveDraft();
-    live.hidden = true;
-    recBtn.disabled = false;
-    if (!recording) ta.value = final;
-    paintDraft();
-  }
-
-  function endRecording() {
-    if (!recording) return;
-    recording = false;
-    try { rec.stop(); } catch { /* already stopped */ }
-    finishUI();
-  }
-
-  function startRecording() {
-    if (!SpeechCtor || recording) return;
-    showNotice(homeBox, null);
-    final = ta.value.trim();
-    interim = "";
-    rec = new SpeechCtor();
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.lang = "en-US";
-    rec.onresult = (e) => {
-      let pending = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const r = e.results[i];
-        if (r.isFinal) final = (final + " " + r[0].transcript).trim();
-        else pending += r[0].transcript;
-      }
-      interim = pending;
-      paintLive();
-      if (!recording) ta.value = final;
-    };
-    rec.onerror = (e) => {
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        recording = false;
-        showNotice(homeBox, "Microphone access was blocked, so Lemma can't listen. Paste the transcript instead.");
-        finishUI();
-      } else if (e.error !== "no-speech" && e.error !== "aborted") {
-        showNotice(homeBox, `Speech recognition reported "${e.error}". Lemma will keep trying.`, "info");
-      }
-    };
-    rec.onend = () => {
-      if (!recording) return finishUI();
-      // Browsers end recognition after silence or about a minute. Restart, but stop if it keeps dying at once.
-      const now = Date.now();
-      quick = now - lastStart < 1000 ? quick + 1 : 0;
-      lastStart = now;
-      if (quick > 5) {
-        recording = false;
-        showNotice(homeBox, "Speech recognition keeps stopping, so Lemma stopped listening. Your words so far are kept in the box.");
-        return finishUI();
-      }
-      try { rec.start(); } catch {
-        recording = false;
-        showNotice(homeBox, "Couldn't restart speech recognition. Your words so far are kept in the box.");
-        finishUI();
-      }
-    };
-    recording = true;
-    startedAt = Date.now();
-    lastStart = startedAt;
-    quick = 0;
-    try { rec.start(); } catch {
-      recording = false;
-      showNotice(homeBox, "Couldn't start speech recognition. Paste the transcript instead.");
-      return;
+  async function addFiles() {
+    const files = [...fileIn.files];
+    fileIn.value = "";
+    showNotice(composeBox, null);
+    for (const file of files) {
+      const ext = extOf(file.name), max = AUDIO_EXTS.includes(ext) ? MAX_AUDIO : MAX_UPLOAD;
+      let bad = "";
+      if (!UPLOAD_EXTS.includes(ext)) bad = "Lemma can read PDF, .docx, .pptx, .m4a, .mp3, .wav and .webm files. Save older .doc and .ppt files as .docx or .pptx first.";
+      else if (attached.length >= MAX_FILES) bad = `A note can use up to ${MAX_FILES} files.`;
+      else if (!file.size) bad = `${file.name} is empty.`;
+      else if (file.size > max) bad = `${file.name} is ${(file.size / 1048576).toFixed(0)} MB. The limit is ${max / 1048576} MB.`;
+      else if (!(await sniff(file, ext))) bad = `${file.name} doesn't look like a real .${ext} file.`;
+      if (bad) showNotice(composeBox, bad); else attached.push({ file });
     }
-    live.hidden = false;
-    recBtn.disabled = true;
-    bannerHidden = true;
-    paintDraft();
-    paintLive();
-    tick();
-    clock = setInterval(tick, 1000);
-    draftTimer = setInterval(saveDraft, DRAFT_MS);
+    paintChips();
   }
 
-  async function uploadNotes() {
-    const file = fileIn.files && fileIn.files[0];
-    if (!file) return;
-    const reset = () => { fileIn.value = ""; };
-    const ext = (file.name.match(/\.([A-Za-z0-9]+)$/) || [, ""])[1].toLowerCase();
-    const cls = sel.value;
-    if (!UPLOAD_EXTS.includes(ext)) { reset(); return showNotice(composeBox, "Lemma can read PDF, Word (.docx), slides (.pptx), MP3 and WAV files. Older .doc and .ppt files need to be saved as .docx or .pptx first."); }
-    if (!cls) { reset(); return showNotice(composeBox, "Pick a class first, then choose the file."); }
-    if (file.size > MAX_UPLOAD) { reset(); return showNotice(composeBox, `That file is ${(file.size / 1048576).toFixed(0)} MB. The limit is ${MAX_UPLOAD / 1048576} MB.`); }
-    if (file.size === 0) { reset(); return showNotice(composeBox, "That file is empty."); }
-    if (recording) endRecording();
-    make.disabled = true; fileIn.disabled = true;
-    showNotice(composeBox, `Uploading ${file.name}…`, "info");
-    try {
-      if (!(await sniff(file, ext))) throw new Error(`That doesn't look like a real .${ext} file.`);
-      const { slug } = await createUploadNote(cls, ttl.value.trim(), file, ext);
-      if (seq === routeSeq) location.hash = `#/n/${encodeURIComponent(cls)}/${encodeURIComponent(slug)}`;
-    } catch (e) {
-      make.disabled = false; fileIn.disabled = false; reset();
-      showNotice(composeBox, e);
-    }
+  function attachRec(rec) {
+    if (attached.some((a) => a.rec && a.rec.id === rec.id)) return;
+    if (attached.length >= MAX_FILES) return showNotice(composeBox, `A note can use up to ${MAX_FILES} files.`);
+    attached.push({ rec, useText: !rec.bytes });
+    if (rec.cls && !sel.value && classes.includes(rec.cls)) sel.value = rec.cls;
+    paintChips();
+    compose.scrollIntoView({ block: "nearest" });
+  }
+
+  async function paintRecs() {
+    let recs = [];
+    try { recs = await Store.recs(); } catch (e) { return showNotice(recBox, "This browser isn't letting Lemma store recordings (private window?), so don't record here."); }
+    const old = Date.now() - 7 * 86400000;
+    for (const r of recs.filter((x) => x.sent && Date.parse(x.started) < old)) await Store.removeRec(r.id).catch(() => {});
+    recs = recs.filter((r) => !(r.sent && Date.parse(r.started) < old) && !(recorder.rec && recorder.rec.id === r.id));
+    if (seq !== routeSeq) return;
+    recBox.replaceChildren();
+    if (pendingRec) { const mine = recs.find((r) => r.id === pendingRec.id); pendingRec = null; if (mine) attachRec(mine); }
+    if (!recs.length) return;
+    recBox.append(el("h2", { class: "section" }, "Recordings on this device"), el("ul", { class: "list" }, recs.map((rec) => el("li", {},
+      el("span", { class: "grow" }, recLabel(rec)),
+      rec.sent ? el("a", { class: "linkbtn", href: "#/n/" + rec.sent }, "Open note") : null,
+      el("button", { class: "linkbtn", type: "button", onclick: () => attachRec(rec) }, rec.sent ? "Use again" : "Use"),
+      el("button", { class: "linkbtn", type: "button", onclick: () => saveRec(rec) }, "Save a copy"),
+      el("button", { class: "linkbtn danger", type: "button", onclick: async () => {
+        if (!confirm(rec.sent ? "Delete this recording from this device? Its note stays." : "Delete this recording? It hasn't been made into notes yet, and this can't be undone.")) return;
+        await Store.removeRec(rec.id);
+        attached = attached.filter((a) => !a.rec || a.rec.id !== rec.id);
+        paintChips(); paintRecs();
+      } }, "Delete")))));
+  }
+
+  async function saveRec(rec) {
+    const blob = rec.bytes ? await Store.audio(rec) : new Blob([rec.text], { type: "text/plain" });
+    const a = el("a", { href: URL.createObjectURL(blob), download: `lecture-${rec.started.slice(0, 16).replace(/[:T]/g, "-")}.${rec.bytes ? recExt(rec) : "txt"}` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
 
   async function makeNotes() {
-    if (recording) endRecording();
-    const text = ta.value.trim();
-    const cls = sel.value;
-    if (!text) return showNotice(composeBox, "Paste a transcript or type a topic first.");
+    const cls = sel.value, files = [], texts = [ta.value.trim()];
     if (!cls) return showNotice(composeBox, "Pick a class first.");
+    if (!texts[0] && !attached.length) return showNotice(composeBox, "Add a file or a recording, or type something first.");
     make.disabled = true;
-    showNotice(composeBox, "Sending to Lemma…", "info");
     try {
-      const { slug } = await createNote(cls, ttl.value.trim(), text);
-      try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
-      if (seq === routeSeq) location.hash = `#/n/${encodeURIComponent(cls)}/${encodeURIComponent(slug)}`;
+      for (const a of attached) {
+        if (a.rec && a.useText) { texts.push(a.rec.text); continue; }
+        const blob = a.file || await Store.audio(a.rec), ext = a.file ? extOf(a.file.name) : recExt(a.rec);
+        if (!blob.size) throw new Error("That recording has no audio saved.");
+        files.push({ blob, ext, name: a.file ? a.file.name.slice(0, 120) : `Recording ${a.rec.started.slice(0, 10)}`, parts: Math.ceil(blob.size / PART) });
+      }
+      const title = ttl.value.trim() || (attached[0] && attached.find((a) => a.file) ? attached.find((a) => a.file).file.name.replace(/\.[^.]*$/, "") : "");
+      const fields = {}, text = texts.filter(Boolean).join("\n\n");
+      if (text) fields.transcript = text;
+      if (files.length) fields.sources = files.map(({ name, ext, parts }) => ({ name, ext, parts }));
+      const used = attached.filter((a) => a.rec).map((a) => a.rec);
+      showNotice(composeBox, "Sending to Lemma…", "info");
+      const slug = await createNote(cls, title, "lecture", fields, files.length ? (s) => uploadFiles(cls, s, files, (pc) => showNotice(composeBox, `Uploading… ${pc}%`, "info")) : null);
+      for (const rec of used) await Store.put("recs", Object.assign(rec, { sent: `${encodeURIComponent(cls)}/${encodeURIComponent(slug)}` })).catch(() => {});
+      if (seq === routeSeq) location.hash = noteHref(cls, slug);
     } catch (e) {
       make.disabled = false;
       showNotice(composeBox, e);
     }
   }
 
-  async function loadClasses() {
+  async function loadClasses(chosen) {
     try {
       const list = await listClasses();
       if (seq !== routeSeq) return;
-      sel.replaceChildren();
-      folders.replaceChildren();
-      folderBox.replaceChildren();
-      if (!list.length) {
-        sel.append(el("option", { value: "", disabled: true, selected: true }, "No classes yet"));
-        make.disabled = true; fileIn.disabled = true;
-        folderBox.replaceChildren(el("p", { class: "hint" }, "No classes yet. Add a folder named classes/<class> to your notes repo."));
-        return;
-      }
-      list.forEach((name, i) => {
-        sel.append(el("option", { value: name }, name));
-        folders.append(el("a", { class: `folder tone-${i % 5}`, href: `#/c/${encodeURIComponent(name)}` },
-          el("span", { class: "shape", "aria-hidden": "true" }),
-          el("b", {}, name)));
-      });
-      make.disabled = false;
+      setClasses(list, chosen);
+      folderBox.replaceChildren(...(list.length ? [] : [el("p", { class: "hint" }, "No classes yet. Add your first one.")]));
+      folders.replaceChildren(...list.map((name, i) => el("a", { class: `folder tone-${i % 5}`, href: classHref(name) },
+        el("span", { class: "shape", "aria-hidden": "true" }), el("b", {}, name))));
+      paintRecs();
     } catch (e) {
-      if (seq === routeSeq) showNotice(folderBox, e);
+      if (seq === routeSeq) { showNotice(folderBox, e); paintRecs(); }
     }
   }
 
-  leave = () => { if (recording) endRecording(); };
-
-  if (!SpeechCtor) {
-    recBtn.hidden = true;
-    showNotice(speechBox, "Live transcript isn't available in this browser (Firefox and some others don't support it). Paste a transcript below instead.", "info");
-  }
-  const hero = el("section", { class: "card hero", "aria-label": "Record" },
-    recBtn,
+  const canRecord = Recorder.supported();
+  if (!canRecord) showNotice(homeBox, "This browser can't record. Record with another app and add the file below.", "info");
+  if (alertHome) { showNotice(homeBox, alertHome); alertHome = ""; }
+  const hero = el("section", { class: "card hero", "aria-label": "Record" }, canRecord ? recBtn : null,
     el("div", {}, el("h1", {}, "Start lecture"),
-      el("p", {}, "One tap and Lemma listens. When you stop, the transcript goes into notes for the class you pick.")));
+      el("p", {}, "Lemma records the audio and saves it on this device as it goes. Keep this page open and the screen on.")));
 
-  setScreen(
-    banner, hero, speechBox, live, homeBox,
-    el("h2", { class: "section" }, "Make notes"),
-    compose,
-    el("h2", { class: "section" }, "Classes"),
+  paintChips();
+  setScreen(hero, homeBox, recBox,
+    el("h2", { class: "section" }, "Make notes"), compose,
+    el("div", { class: "sectionbar" }, el("h2", { class: "section" }, "Classes"),
+      el("button", { class: "btn", type: "button", onclick: () => newBlank(classes, sel.value) }, "New blank note"),
+      el("button", { class: "btn", type: "button", onclick: () => newClass((cls) => loadClasses(cls)) }, "New class")),
+    searchBox("Search every class", results, () => classes, seq), results,
     folderBox, folders);
-  paintDraft();
-  loadClasses();
+  moveOldDraft().then(() => loadClasses());
+}
+
+/* ---------- search ---------- */
+
+function searchBox(label, results, classesOf, seq) {
+  let run = 0, timer = null, loaded = null;
+  const input = el("input", { type: "search", class: "search", "aria-label": label, placeholder: label, oninput: () => { clearTimeout(timer); timer = setTimeout(go, 250); } });
+  async function go() {
+    const mine = ++run, q = input.value.trim();
+    if (q.length < 2) return results.replaceChildren();
+    if (!loaded) {
+      results.replaceChildren(el("p", { class: "hint" }, "Searching…"));
+      loaded = Promise.all(classesOf().map(listNotes)).then((x) => x.flat());
+      loaded.catch(() => { loaded = null; });
+    }
+    try {
+      const hits = (await loaded).map((n) => ({ n, hit: n.note && N.searchNote(n.note, q) })).filter((x) => x.hit).sort((a, b) => b.hit.score - a.hit.score);
+      if (mine !== run || seq !== routeSeq) return;
+      results.replaceChildren(hits.length ? el("ul", { class: "list results" }, hits.slice(0, 30).map(({ n, hit }) => el("li", {},
+        el("a", { href: noteHref(n.cls, n.slug) }, n.title),
+        el("span", { class: "meta" }, `${n.cls} · ${n.slug.slice(0, 10)}`),
+        hit.snippet ? el("p", { class: "snippet" }, hit.where ? el("b", {}, hit.where + ": ") : null, hit.snippet) : null)))
+        : el("p", { class: "hint" }, `Nothing found for "${q}".`));
+    } catch (e) { if (mine === run) showNotice(results, e); }
+  }
+  return input;
 }
 
 /* ---------- class page ---------- */
 
 async function renderClass(cls, seq) {
   const body = el("div", { "aria-live": "polite" }, el("p", { class: "hint" }, "Loading notes…"));
-  setScreen(el("div", {}, backLink("#/", "Classes"), el("h1", { class: "page-title" }, cls)), body);
+  const bar = el("div", { class: "actionbar" }), results = el("div", { "aria-live": "polite" });
+  setScreen(el("div", {}, backLink("#/", "Classes"), el("h1", { class: "page-title" }, cls)), bar, body);
+  const blank = el("button", { class: "btn", type: "button", onclick: () => newBlank([cls], cls) }, "New blank note");
+  bar.append(blank);
   try {
-    const notes = await listNotes(cls);
+    const [notes, log] = await Promise.all([listNotes(cls), readLog(cls)]);
     if (seq !== routeSeq) return;
     body.replaceChildren();
     if (!notes.length) {
-      body.append(el("p", { class: "hint" }, `No Lemma notes in ${cls} yet. Start a lecture from home, or paste one.`));
+      body.append(el("p", { class: "hint" }, `No Lemma notes in ${cls} yet. Start a lecture from home, or add a file there.`));
       return;
     }
+    const cards = notes.flatMap(cardsOf), n = N.practiceCounts(cards, log);
+    const ready = notes.filter((x) => x.status === "done" && x.note.kind !== "review" && (x.note.kind !== "blank" || x.note.text.trim()));
+    if (cards.length) bar.prepend(el("a", { class: "btn primary", href: `#/p/${encodeURIComponent(cls)}` }, n.missed ? `Practice (${n.missed} missed)` : "Practice"));
+    if (ready.length > 1) blank.before(el("button", { class: "btn", type: "button", onclick: () => newReview(cls, ready) }, "Exam review"));
     const labels = { pending: "Writing…", done: "Ready", failed: "Failed", unreadable: "Unreadable" };
-    body.append(el("ul", { class: "list" }, notes.map((n) => el("li", {},
-      el("a", { href: `#/n/${encodeURIComponent(cls)}/${encodeURIComponent(n.slug)}` }, n.title),
-      el("span", { class: `badge ${n.status}` }, labels[n.status]),
-      el("span", { class: "meta" }, n.slug.slice(0, 10))))));
+    const kinds = { review: "Review", blank: "My note" };
+    body.append(searchBox(`Search ${cls}`, results, () => [cls], seq), results, el("ul", { class: "list" }, notes.map((x) => {
+      const c = N.practiceCounts(cardsOf(x), log);
+      return el("li", {},
+        el("a", { href: noteHref(cls, x.slug) }, x.title),
+        c.total ? el("span", { class: "meta" }, `${c.got}/${c.total} right`) : null,
+        el("span", { class: `badge ${x.status}` }, (x.status === "done" && kinds[x.note.kind]) || labels[x.status]),
+        el("span", { class: "meta date" }, x.slug.slice(0, 10)));
+    })));
   } catch (e) {
     if (seq === routeSeq) showNotice(body, e);
   }
+}
+
+function newReview(cls, ready) {
+  const title = el("input", { id: "revtitle", autocomplete: "off", placeholder: "e.g. Midterm 1 review" });
+  const boxes = ready.map((n) => el("input", { type: "checkbox", value: n.slug }));
+  const all = el("button", { class: "linkbtn", type: "button", onclick: () => { const on = !boxes.every((b) => b.checked); boxes.forEach((b) => { b.checked = on; }); } }, "Select all / none");
+  ask("Exam review", [el("p", { class: "hint" }, "One sheet from the lectures you pick, with mixed practice questions."),
+    el("label", { for: "revtitle" }, "Title"), title,
+    el("div", { class: "picks" }, ready.map((n, i) => el("label", { class: "check" }, boxes[i], `${n.title} · ${n.slug.slice(5, 10)}`))), all], "Write review", async () => {
+    const from = boxes.filter((b) => b.checked).map((b) => b.value).reverse();   // oldest first, in teaching order
+    if (!from.length) throw new Error("Pick at least one lecture.");
+    if (from.length > 40) throw new Error("Pick up to 40 lectures.");
+    const slug = await createNote(cls, title.value.trim() || "Exam review", "review", { kind: "review", from });
+    location.hash = noteHref(cls, slug);
+  });
+}
+
+/* ---------- practice ---------- */
+
+const cardsOf = (x) => (x.status === "done" && Array.isArray(x.note.practice) ? x.note.practice : [])
+  .filter((q) => q && typeof q.question === "string" && typeof q.answer === "string")
+  .map((q) => ({ id: N.questionId(x.slug, q), q, slug: x.slug, title: x.title }));
+
+// What you got and missed: one small file per class, merged from this device and GitHub.
+// It sits in a subfolder because the notes repo's Lemma workflow runs for .json files directly under lemma/.
+const logPath = (cls) => `classes/${cls}/lemma/progress/practice.json`;
+const logKey = (cls) => `lemma.practice.${cls}`;
+function localLog(cls) { try { return N.cleanLog(JSON.parse(localStorage.getItem(logKey(cls)))); } catch { return {}; } }
+
+async function readLog(cls) {
+  const local = localLog(cls);
+  try {
+    const raw = await readRaw(logPath(cls));
+    return raw ? N.mergeLogs(N.cleanLog(JSON.parse(raw)), local) : local;
+  } catch (e) { if (e.auth) throw e; return local; }
+}
+
+async function pushLog(cls) {
+  for (let i = 0; i < 3; i++) {
+    const remote = await readFile(logPath(cls));
+    const theirs = remote ? N.cleanLog(JSON.parse(remote.text)) : {};
+    const all = N.mergeLogs(theirs, localLog(cls));
+    if (JSON.stringify(all) === JSON.stringify(theirs)) return;
+    const res = await putFile(logPath(cls), JSON.stringify(all), remote && remote.sha, `lemma: practice in ${cls}`);
+    if (!res.conflict) return;
+  }
+}
+
+async function requestPractice(cls, slug, missed) {
+  const path = `classes/${cls}/lemma/${slug}.json`, f = await readFile(path);
+  if (!f) throw new Error("This note was deleted.");
+  const note = JSON.parse(f.text);
+  if (note.status !== "done" && note.todo !== "practice") throw new Error("This note is still being written.");
+  delete note.practiceError;
+  const res = await putFile(path, JSON.stringify(Object.assign(note, { status: "pending", todo: "practice", missed, asked: new Date().toISOString() }), null, 2) + "\n", f.sha, `lemma: more practice for ${cls}/${slug}`);
+  if (res.conflict) throw new Error("This note changed while you were looking. Reload the page and try again.");
+  if (location.hash === noteHref(cls, slug)) route(); else location.hash = noteHref(cls, slug);
+}
+
+async function renderPractice(cls, slug, seq) {
+  const back = slug ? backLink(noteHref(cls, slug), "Note") : backLink(classHref(cls), cls);
+  const body = el("div", {}, el("p", { class: "hint" }, "Loading questions…"));
+  setScreen(back, body);
+  let log, cards, title;
+  try {
+    const [notes, l] = await Promise.all([listNotes(cls), readLog(cls)]);
+    if (seq !== routeSeq) return;
+    log = l;
+    const from = slug ? notes.filter((n) => n.slug === slug) : notes;
+    cards = from.flatMap(cardsOf);
+    title = slug && from[0] ? from[0].title : cls;
+  } catch (e) { if (seq === routeSeq) showNotice(body, e); return; }
+  if (!cards.length) return body.replaceChildren(el("p", { class: "hint" }, "No practice questions here yet."));
+
+  let queue = [], at = 0, missedNow = [], dirty = false;
+  leave = () => { if (dirty) pushLog(cls).catch(() => {}); };   // kept on this device either way
+
+  function menu() {
+    const c = N.practiceCounts(cards, log);
+    const start = (list) => () => { queue = N.practiceOrder(list, log); at = 0; missedNow = []; show(); };
+    const missed = cards.filter((x) => log[x.id] && log[x.id].last === "missed"), fresh = cards.filter((x) => !log[x.id]);
+    body.replaceChildren(el("h1", { class: "page-title" }, "Practice: " + title),
+      el("div", { class: "card" },
+        el("p", {}, `${c.total} questions: ${c.got} right last time, ${c.missed} missed, ${c.fresh} not tried.`),
+        el("div", { class: "actionbar" },
+          missed.length ? el("button", { class: "btn primary", type: "button", onclick: start(missed) }, `What I missed (${missed.length})`) : null,
+          fresh.length ? el("button", { class: missed.length ? "btn" : "btn primary", type: "button", onclick: start(fresh) }, `Not tried (${fresh.length})`) : null,
+          el("button", { class: missed.length || fresh.length ? "btn" : "btn primary", type: "button", onclick: start(cards) }, `Everything (${cards.length})`))));
+  }
+
+  function rich(html) { const d = el("div", { class: "qa" }); d.replaceChildren(sanitize(String(html || ""))); renderMath(d); return d; }
+
+  function show() {
+    if (at >= queue.length) return finish();
+    const { q, id, slug: from, title: lecture } = queue[at];
+    const hint = q.hint ? el("details", { class: "qhint" }, el("summary", {}, "Hint"), rich(q.hint)) : null;
+    const answer = el("div", { hidden: true }, el("h2", { class: "section" }, "Answer"), rich(q.answer));
+    const grade = (right) => () => {
+      log = N.mark(log, id, right, new Date().toISOString());
+      dirty = true;
+      if (!right) missedNow.push(queue[at]);
+      try { localStorage.setItem(logKey(cls), JSON.stringify(N.mergeLogs(localLog(cls), log))); } catch { /* storage full */ }
+      at++;
+      show();
+    };
+    const marks = el("div", { class: "actionbar", hidden: true },
+      el("button", { class: "btn", type: "button", onclick: grade(false) }, "Missed it"),
+      el("button", { class: "btn primary", type: "button", onclick: grade(true) }, "Got it"));
+    const reveal = el("button", { class: "btn primary", type: "button", onclick: () => { answer.hidden = marks.hidden = false; reveal.hidden = true; marks.lastChild.focus({ preventScroll: true }); } }, "Show answer");
+    body.replaceChildren(
+      el("div", { class: "qtop" }, el("span", {}, `Question ${at + 1} of ${queue.length}`),
+        el("a", { href: noteHref(cls, from) }, q.section ? `${lecture}: ${q.section}` : lecture)),
+      el("progress", { max: queue.length, value: at, "aria-label": "Progress" }),
+      el("article", { class: "card question" }, rich(q.question), hint, answer),
+      el("div", { class: "actionbar" }, reveal), marks);
+    window.scrollTo(0, 0);
+  }
+
+  function finish() {
+    if (dirty) { dirty = false; pushLog(cls).catch(() => { dirty = true; }); }
+    const box = el("div"), right = queue.length - missedNow.length;
+    const again = missedNow.slice();
+    const bySlug = slug || (again.length && again.every((c) => c.slug === again[0].slug) ? again[0].slug : "");
+    const more = el("button", { class: "btn", type: "button", onclick: async () => {
+      more.disabled = true;
+      try { await requestPractice(cls, bySlug, again.map((c) => String(c.q.md || "")).filter(Boolean)); } catch (e) { more.disabled = false; showNotice(box, e); }
+    } }, again.length ? "Write new ones like the ones I missed" : "Write more questions");
+    body.replaceChildren(...[el("h1", { class: "page-title" }, `${right} of ${queue.length} right`),
+      again.length ? el("div", { class: "card" }, el("p", {}, el("b", {}, "Look at these again")),
+        el("ul", {}, again.map((c) => el("li", {}, el("a", { href: noteHref(cls, c.slug) }, c.q.section ? `${c.title}: ${c.q.section}` : c.title))))) : null,
+      el("div", { class: "actionbar" },
+        again.length ? el("button", { class: "btn primary", type: "button", onclick: () => { queue = again; at = 0; missedNow = []; show(); } }, "Retry the missed ones") : null,
+        el("button", { class: "btn", type: "button", onclick: menu }, "Back to the list"),
+        bySlug ? more : null), box].filter(Boolean));
+  }
+
+  menu();
 }
 
 /* ---------- note page ---------- */
@@ -660,9 +894,9 @@ async function renderNote(cls, slug, seq) {
   if (!note || typeof note !== "object") {
     return setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls), errorNode("This note file has no content."));
   }
+  if (note.status === "done" || note.todo === "practice") return renderDone(cls, slug, note, seq);
   if (note.status === "pending") return renderPending(cls, slug, note, seq);
   if (note.status === "failed") return renderFailed(cls, slug, note, seq);
-  if (note.status === "done") return renderDone(cls, slug, note, seq);
   setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls), errorNode("This note has a status Lemma doesn't know."));
 }
 
@@ -676,19 +910,26 @@ function noteTitle(note, slug) {
   return typeof note.title === "string" && note.title ? note.title : slug;
 }
 
+function sourceNames(note) {
+  const list = Array.isArray(note.sources) ? note.sources : note.source ? [note.source] : [];
+  return list.map((s) => (s && typeof s.name === "string" && s.name) || "your file");
+}
+
 function renderPending(cls, slug, note, seq) {
   const path = `classes/${cls}/lemma/${slug}.json`;
   const started = Date.now();
-  const isAudio = !!(note.source && AUDIO_EXTS.includes(note.source.ext));
+  const from = sourceNames(note);
+  const isAudio = (Array.isArray(note.sources) ? note.sources : [note.source]).some((s) => s && AUDIO_EXTS.includes(s.ext));
   const limit = isAudio ? 3 * POLL_LIMIT_MS : POLL_LIMIT_MS;
   const box = el("div", { class: "pending-box", "aria-live": "polite" },
     el("div", { class: "spinner", "aria-hidden": "true" }),
     el("h1", { class: "page-title" }, noteTitle(note, slug)),
     el("p", {}, isAudio
       ? "Lemma is transcribing your recording and writing the notes. Audio can take 10 to 30 minutes."
-      : note.source ? `Lemma is reading ${note.source.name || "your file"} and writing the notes. This usually takes a few minutes.`
+      : note.kind === "review" ? "Lemma is combining your lectures into one review sheet. This usually takes a few minutes."
+      : from.length ? `Lemma is reading ${from.join(" and ")} and writing the notes. This usually takes a few minutes.`
         : "Lemma is writing your notes. This usually takes a minute or two."),
-    el("p", { class: "hint" }, "This page checks for updates every 10 seconds."));
+    el("p", { class: "hint" }, "This page checks for updates every 10 seconds. You can leave it."));
   setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls), box);
   let timer = null;
   const poll = async () => {
@@ -767,14 +1008,175 @@ function sanitize(html) {
   return out;
 }
 
+/* ---------- check the source ---------- */
+
+async function readBytes(path) {
+  const r = await gh(path);
+  if (!r.ok) throw new Error(r.status === 404 ? "The file isn't in your notes repo any more." : `GitHub said ${r.status} reading ${path}.`);
+  return r.arrayBuffer();
+}
+
+// The small "From: slides.pdf, page 3" line under a section. Everything in it comes from the repo, so it is checked here.
+function sourceLine(cls, note, refs) {
+  const links = (Array.isArray(refs) ? refs : []).slice(0, 4).map((ref) => {
+    if (!ref || typeof ref !== "object" || !Number.isInteger(ref.doc)) return null;
+    if (note.kind === "review") {
+      const slug = Array.isArray(note.from) ? note.from[ref.doc - 1] : null;
+      return typeof slug === "string" && SLUG_RE.test(slug) ? el("a", { class: "src", href: noteHref(cls, slug) }, slug.replace(/^\d{4}-(\d\d-\d\d)-/, "$1 ").replace(/-/g, (m, i) => (i < 5 ? m : " "))) : null;
+    }
+    const page = Number.isInteger(ref.page) ? ref.page : 0, time = typeof ref.time === "string" ? ref.time : "";
+    const file = Array.isArray(note.sources) ? note.sources[ref.doc - 1] : ref.doc === 1 ? note.source : null;
+    const m = N.material(note.transcript, ref.doc);
+    const name = (file && typeof file.name === "string" && file.name) || (m && m.name) || "Your material";
+    if (!m && !file) return null;
+    const label = name + (page ? `, ${file && file.ext === "pptx" ? "slide" : "page"} ${page}` : time ? ` at ${time}` : "");
+    return el("button", { class: "src", type: "button", onclick: () => showSource(cls, note, { doc: ref.doc, page, time }, file, label) }, label);
+  }).filter(Boolean);
+  return links.length ? el("p", { class: "srcs" }, "From: ", links) : null;
+}
+
+function showSource(cls, note, ref, file, label) {
+  const text = N.sourceText(note.transcript, ref), box = el("div", { "aria-live": "polite" });
+  const files = file && file.ext === "pdf" && Array.isArray(file.files)
+    ? file.files.filter((f) => typeof f === "string" && /^[a-z0-9][a-z0-9-]*\.src\d*\.pdf(\.p\d+)?$/.test(f)) : [];
+  const open = files.length ? el("button", { class: "btn primary", type: "button", onclick: async () => {
+    const tab = window.open("", "_blank");   // opened now, while the browser still counts it as your click
+    open.disabled = true;
+    showNotice(box, "Opening the PDF…", "info");
+    try {
+      const parts = await Promise.all(files.map((f) => readBytes(`classes/${cls}/lemma/${f}`)));
+      const url = URL.createObjectURL(new Blob(parts, { type: "application/pdf" })) + (ref.page ? `#page=${ref.page}` : "");
+      if (tab) { tab.opener = null; tab.location.replace(url); showNotice(box, null); }
+      else showNotice(box, "Your browser blocked the new tab. Allow pop-ups for Lemma and try again.");
+    } catch (e) { if (tab) tab.close(); showNotice(box, e); }
+    open.disabled = false;
+  } }, ref.page ? `Open the PDF at page ${ref.page}` : "Open the PDF") : null;
+  const d = el("dialog", { class: "dialog wide", "aria-label": label }, el("h2", {}, label),
+    text ? el("div", { class: "srctext", tabindex: "0" }, text) : el("p", { class: "hint" }, files.length ? "This page has no text to show, only a picture. Open the PDF to see it." : "Lemma has no text saved for this spot."),
+    box, el("div", { class: "actions" }, el("button", { class: "btn", type: "button", onclick: () => d.close() }, "Close"), open));
+  d.addEventListener("close", () => d.remove());
+  document.body.append(d);
+  d.showModal();
+}
+
+/* ---------- typed notes ---------- */
+
+// The text lives in the note's .md file, which Brain reads too. It is kept on this device at every keystroke.
+// "base" is the GitHub text it was typed over: if that has changed since, both versions are kept.
+function openEditor(cls, slug, title, body, statusEl, onView) {
+  const path = `classes/${cls}/lemma/${slug}.md`, key = `lemma.text.${cls}/${slug}`;
+  const ta = el("textarea", { class: "typing", "aria-label": "Note text", placeholder: "Type here. # Heading, - list, **bold**, `code`, $maths$", spellcheck: true });
+  const view = el("div");
+  let base = "", sha = null, timer = null, busy = false, again = false, editing = false, ready = false;
+  body.append(ta, view);
+
+  const grow = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + 4 + "px"; };
+  const say = (msg, bad) => { statusEl.textContent = msg; statusEl.classList.toggle("error", !!bad); };
+  function keep() {
+    try { localStorage.setItem(key, JSON.stringify({ text: ta.value, base })); return true; } catch { return false; }
+  }
+  function show(edit) {
+    editing = edit;
+    ta.hidden = !edit;
+    view.hidden = edit;
+    if (edit) { grow(); ta.focus({ preventScroll: true }); }
+    else {
+      view.replaceChildren(sanitize(N.markdown(ta.value)));
+      if (!ta.value.trim()) view.append(el("p", { class: "hint" }, "Nothing here yet. Press Edit to type."));
+      renderMath(view);
+    }
+    onView(edit);
+  }
+  // Another device changed the note too: keep all of it rather than guess.
+  function combine(theirs) {
+    if (theirs !== base && theirs.trim() && theirs !== ta.value) {
+      ta.value = ta.value === base || !ta.value.trim() ? theirs : `${theirs.trimEnd()}\n\n## Also written on this device\n\n${ta.value}`;
+      if (editing) grow(); else show(false);
+    }
+    base = theirs;
+  }
+  async function push() {
+    clearTimeout(timer);
+    timer = null;
+    if (!ready || ta.value === base) return;
+    if (busy) { again = true; return; }
+    busy = true;
+    say("Saving…");
+    try {
+      for (let i = 0; i < 3; i++) {
+        const text = ta.value;
+        const res = await putFile(path, N.toMd(title, text, todayStr()), sha, `lemma: typed note ${cls}/${slug}`);
+        if (!res.conflict) {
+          sha = res.sha;
+          base = text;
+          if (ta.value === text) { localStorage.removeItem(key); say("Saved"); } else { keep(); again = true; }
+          return;
+        }
+        const f = await readFile(path);
+        sha = f ? f.sha : null;
+        combine(f ? N.fromMd(f.text) : "");
+        keep();
+      }
+      throw new Error("GitHub kept changing this note. Try again in a moment.");
+    } catch (e) {
+      if (!navigator.onLine || e instanceof TypeError) say("Offline, saved on this device"); else say(`Couldn't save to GitHub: ${e.message}`, true);
+      again = false;
+    } finally {
+      busy = false;
+      if (again) { again = false; push(); }
+    }
+  }
+  ta.addEventListener("input", () => {
+    grow();
+    if (keep()) say("Saved on this device"); else say("This device's storage is full. Saving to GitHub…", true);
+    clearTimeout(timer);
+    timer = setTimeout(push, TEXT_SYNC_MS);
+  });
+  const hidden = () => { if (document.visibilityState === "hidden") push(); };
+  document.addEventListener("visibilitychange", hidden);
+  window.addEventListener("online", push);
+
+  async function load() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(key)); } catch { /* none */ }
+    const mine = saved && typeof saved.text === "string" && typeof saved.base === "string" ? saved : null;
+    try {
+      const f = await readFile(path);
+      sha = f ? f.sha : null;
+      const theirs = f ? N.fromMd(f.text) : "";
+      if (mine) { ta.value = mine.text; base = mine.base; combine(theirs); } else ta.value = base = theirs;
+      say("Saved");
+    } catch (e) {
+      if (e.auth) throw e;
+      if (!mine) throw new Error("Couldn't load this note's text. Check your connection and reload.");   // never offer an empty page to type over it
+      ta.value = mine.text;
+      base = mine.base;
+      say("Offline, saved on this device");
+    }
+    ready = true;
+    show(!ta.value.trim());
+    if (ta.value !== base) push();
+  }
+  return {
+    saved: async () => { await push(); if (ta.value !== base) throw new Error("Save this note first: it hasn't reached GitHub yet."); },
+    load, toggle: () => { show(!editing); if (!editing) push(); }, done: () => { if (editing) show(false); },
+    close() { document.removeEventListener("visibilitychange", hidden); window.removeEventListener("online", push); push(); clearTimeout(timer); },
+  };
+}
+
+/* ---------- a finished note ---------- */
+
 function renderDone(cls, slug, note, seq) {
+  const blank = note.kind === "blank", review = note.kind === "review";
   const sections = Array.isArray(note.sections) ? note.sections : [];
-  const sheet0 = el("article", { class: "sheet", "aria-label": "Lecture notes" });
+  const sheet0 = el("article", { class: blank ? "sheet own" : "sheet", "aria-label": "Lecture notes" });
   const stamp = note.generated || note.created;
   const when = stamp ? new Date(stamp) : null;
+  const names = sourceNames(note);
   sheet0.append(el("h1", {}, noteTitle(note, slug)),
-    el("p", { class: "meta" }, (when && !isNaN(when) ? `Written by Lemma · ${when.toLocaleDateString()}` : "Written by Lemma")
-      + (note.source && typeof note.source.name === "string" ? ` · from ${note.source.name}` : "")));
+    el("p", { class: "meta" }, [blank ? "Your note" : review ? "Exam review by Lemma" : "Written by Lemma",
+      when && !isNaN(when) ? when.toLocaleDateString() : "",
+      review && Array.isArray(note.from) ? `from ${note.from.length} lecture${note.from.length === 1 ? "" : "s"}` : names.length ? `from ${names.join(", ")}` : ""].filter(Boolean).join(" · ")));
   const widgets = [];
   for (const s of sections) {
     if (!s || typeof s !== "object") continue;
@@ -802,15 +1204,72 @@ function renderDone(cls, slug, note, seq) {
       sheet0.append(d);
       widgets.push(d);
     }
+    const from = sourceLine(cls, note, s.sources);
+    if (from) sheet0.append(from);
   }
   const sheets = el("div", { class: "pages" }, sheet0);
   const toolbar = el("div", { class: "toolbar", role: "toolbar", "aria-label": "Writing tools" });
   const noticeBox = el("div", { "aria-live": "polite" });
-  setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls), noticeBox, toolbar, sheets);
+  const bar = el("div", { class: "notebar" }, backLink(classHref(cls), cls));
+  const questions = cardsOf({ slug, status: "done", title: "", note }).length, writing = note.todo === "practice";
+  if (questions) bar.append(el("a", { class: "btn primary", href: `#/p/${encodeURIComponent(cls)}/${encodeURIComponent(slug)}` }, `Practice (${questions})`));
+  else if (!writing) {
+    const make = el("button", { class: "btn", type: "button", onclick: async () => {
+      make.disabled = true;
+      try { if (editor) await editor.saved(); await requestPractice(cls, slug, []); } catch (e) { make.disabled = false; showNotice(noticeBox, e); }
+    } }, "Make practice questions");
+    bar.append(make);
+  }
+  if (writing) { showNotice(noticeBox, "Lemma is writing practice questions. You can keep reading.", "info"); watchPractice(cls, slug, seq, noticeBox); }
+  else if (note.practiceError) showNotice(noticeBox, `Lemma couldn't write new questions: ${note.practiceError}`);
+  let editor = null, typed = null;
+  if (blank) {
+    typed = el("div");
+    sheet0.append(typed);
+  }
+  setScreen(bar, noticeBox, toolbar, sheets);
   for (const d of widgets) window.mountWidget(d);   // widgets.js / vectors.js: DOMContentLoaded would not see this dynamic content
   renderMath(sheet0);
   exportBtn.hidden = false;   // only a finished note can be exported
-  openInk(cls, slug, sheets, sheet0, toolbar, noticeBox);
+  const ink = openInk(cls, slug, sheets, sheet0, toolbar, noticeBox);
+  if (!blank) return;
+  const saved = el("span", { class: "savestate", role: "status" });
+  const edit = el("button", { class: "btn", type: "button", disabled: true, onclick: () => editor.toggle() }, "Edit");
+  bar.append(edit, saved);
+  editor = openEditor(cls, slug, noteTitle(note, slug), typed, saved, (on) => {
+    edit.textContent = on ? "Done" : "Edit";
+    toolbar.hidden = on;
+    ink.show(!on);   // while typing the text moves, so ink waits until it is laid out again
+  });
+  finishEdit = editor.done;
+  const prev = leave;
+  leave = () => { finishEdit = null; editor.close(); if (prev) prev(); };
+  editor.load().then(() => { edit.disabled = false; }).catch((e) => { if (seq === routeSeq) showNotice(noticeBox, e); });
+}
+
+let finishEdit = null;   // shows a typed note's finished text, so an export never prints the text box
+
+function watchPractice(cls, slug, seq, box) {
+  const began = Date.now();
+  const poll = async () => {
+    if (seq !== routeSeq) return;
+    try {
+      const f = await readFile(`classes/${cls}/lemma/${slug}.json`);
+      if (seq !== routeSeq) return;
+      const n = f && JSON.parse(f.text);
+      if (n && n.todo !== "practice") {
+        if (n.practiceError) return showNotice(box, `Lemma couldn't write new questions: ${n.practiceError}`);
+        showNotice(box, "Your new questions are ready. ", "info");
+        return box.lastChild.append(el("a", { href: `#/p/${encodeURIComponent(cls)}/${encodeURIComponent(slug)}` }, "Practice now"));
+      }
+    } catch (e) { if (e.auth) return showNotice(box, e); }
+    if (Date.now() - began < POLL_LIMIT_MS) setTimeout(poll, POLL_MS);
+    else if (seq === routeSeq) {
+      showNotice(box, "The new questions are taking too long. ");
+      box.lastChild.append(el("button", { class: "linkbtn", type: "button", onclick: () => requestPractice(cls, slug, []).catch((e) => showNotice(box, e)) }, "Ask again"));
+    }
+  };
+  setTimeout(poll, POLL_MS);
 }
 
 /* ---------- export to PDF ---------- */
@@ -819,15 +1278,19 @@ function renderDone(cls, slug, note, seq) {
 const PRINT_WIDTH = 730;   // CSS px that fit across Letter or A4 inside the 8mm margins
 let restorePrint = null;
 
-// Ink is stored at fixed spots on the note, but page breaks and hidden controls move the text in the PDF.
+// The pieces of a note that ink can belong to, in page order.
+function inkBlocks(sheet) {
+  return [...sheet.querySelectorAll("h1, h2, h3, h4, h5, h6, .meta, p, li, pre, .math-block, .katex-display, .widget")]
+    .filter((b) => b.offsetHeight && !b.closest(".srcs") && !b.parentElement.closest(".widget, li, p, .math-block"));
+}
+
+// Ink is drawn at fixed spots on the screen, but page breaks and hidden controls move the text in the PDF.
 // So each stroke is redrawn inside the block it was written on, and travels with it. Returns an undo function.
 function pinInk(sheet) {
   const cv = sheet.querySelector("canvas");
   const strokes = cv && cv.strokes ? cv.strokes() : [];
   if (!strokes.length) return () => {};
-  const blocks = [...sheet.querySelectorAll("h1, h2, .meta, p, li, .math-block, .katex-display, .widget")]
-    .filter((b) => !b.parentElement.closest(".widget, li, p"))
-    .map((b) => ({ b, top: b.offsetTop, left: b.offsetLeft }));
+  const blocks = inkBlocks(sheet).map((b) => ({ b, top: b.offsetTop, left: b.offsetLeft }));
   const NS = "http://www.w3.org/2000/svg";
   const layers = new Map();
   for (const stroke of strokes) {
@@ -860,6 +1323,7 @@ function pinInk(sheet) {
 function preparePrint() {
   const sheets = [...app.querySelectorAll(".sheet")];
   if (!sheets.length || restorePrint) return;
+  if (finishEdit) finishEdit();
   const title = document.title;
   const heading = sheets[0].querySelector("h1");
   if (heading) document.title = heading.textContent;   // the suggested file name
@@ -900,11 +1364,19 @@ exportBtn.addEventListener("click", async () => {
   window.print();
 });
 
-/* ---------- ink: pen, eraser, pages, saving ---------- */
+/* ---------- ink: pen, eraser, saving ---------- */
 
 function newId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 
 const COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+// The pages in an ink file. An unreadable file throws, so it is never taken for an empty one and saved over.
+function parseInk(text) {
+  let pages;
+  try { pages = JSON.parse(text).pages; } catch { pages = null; }
+  if (!Array.isArray(pages)) throw Object.assign(new Error("The ink file on GitHub can't be read, so Lemma is leaving it alone. New ink stays on this device."), { unreadable: true });
+  return cleanPages(pages);
+}
+
 const okPt = (q) => Array.isArray(q) && q.length === 2 && Number.isFinite(q[0]) && Number.isFinite(q[1]);
 
 // Strokes come from a repo file, so drop any whose numbers the drawing code would choke on; a bad colour falls back to the default ink.
@@ -912,7 +1384,9 @@ function cleanStroke(s) {
   if (!s || typeof s !== "object" || typeof s.id !== "string" || !Array.isArray(s.pts)) return null;
   if (!Number.isFinite(s.w) || s.w <= 0 || s.w > 50 || !s.pts.every(okPt)) return null;
   const color = typeof s.color === "string" && COLOR_RE.test(s.color) ? s.color : COLORS[0][1];
-  return Object.assign({}, s, { color });
+  const clean = Object.assign({}, s, { color }), a = N.cleanAnchor(s.a);
+  if (a) clean.a = a; else delete clean.a;
+  return clean;
 }
 
 function cleanPages(p) {
@@ -943,6 +1417,8 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
   const canvases = [];
   const hist = [];
   let active = null, cur = null, erasing = false, changed = false, disposed = false;
+  let penSeen = localStorage.getItem(PEN_KEY) === "1";   // once a stylus has been used here, fingers scroll and never draw
+  let pan = null, penAt = 0, prevAnchor = null, blocked = false;
 
   /* toolbar */
   const penBtn = el("button", { class: "tool", type: "button", "aria-pressed": "false", title: "Pen (tap again to put it down and use the text and sliders)", onclick: () => pickTool("pen") }, "Pen");
@@ -950,12 +1426,11 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
   const swatches = COLORS.map(([name, hex]) => el("button", { class: "sw", type: "button", "aria-label": `${name} ink`, "aria-pressed": "false", style: `background:${hex}`,
     onclick: () => { ink.color = hex; ink.tool = "pen"; paintTools(); } }));
   const undoBtn = el("button", { class: "tool", type: "button", "aria-label": "Undo last stroke", onclick: () => undo() }, "Undo");
-  const addBtn = el("button", { class: "tool", type: "button", "aria-label": "Add a blank page", title: "Add a blank page", style: "font-size:20px", onclick: () => { ink.pages.push([]); syncSheets(); commit(); } }, "+");
   const status = el("span", { class: "savestate", role: "status" }, "");
   toolbar.replaceChildren(
     el("div", { class: "group" }, penBtn, eraseBtn),
     el("div", { class: "group", role: "group", "aria-label": "Ink colour" }, ...swatches),
-    undoBtn, addBtn, status);
+    undoBtn, status);
 
   function pickTool(t) { ink.tool = ink.tool === t ? null : t; paintTools(); }
 
@@ -974,14 +1449,33 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
 
   /* pages and canvases */
   function fit(cv) {
-    const d = window.devicePixelRatio || 1;
     const W = cv.offsetWidth, H = cv.offsetHeight;
     if (!W || !H) return;
+    // iPads refuse a canvas over about 16 million pixels and draw nothing at all, so a long note gets softer ink.
+    const d = Math.min(window.devicePixelRatio || 1, Math.sqrt(16e6 / (W * H)), 16000 / H);
     const w = Math.round(W * d), h = Math.round(H * d);
     if (cv.width === w && cv.height === h) return;
     cv.width = w; cv.height = h;
     cv.getContext("2d").setTransform(d, 0, 0, d, 0, 0);
     redraw(Number(cv.dataset.page));
+  }
+
+  // Where each stroke goes in the layout on screen now. Extra pages from older versions have no text, so their ink stays put.
+  let blocks = null, placed = new WeakMap();
+  function layout() {
+    if (blocks) return blocks;
+    blocks = inkBlocks(sheet0).map((b) => ({
+      key: `${b.tagName}:${(b.dataset.widget ? b.dataset.widget + (b.dataset.title || "") : b.textContent.trim()).slice(0, 48)}`,
+      l: b.offsetLeft, t: b.offsetTop, w: b.offsetWidth, h: b.offsetHeight }));
+    placed = new WeakMap();
+    return blocks;
+  }
+  function place(page, s) {
+    if (page || !s.a) return s;
+    const b = layout();
+    let q = placed.get(s);
+    if (!q) placed.set(s, q = N.placeStroke(s, b));
+    return q;
   }
 
   function drawStroke(cv, s, from) {
@@ -998,7 +1492,7 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
     const cv = canvases[page];
     if (!cv || !cv.width) return;
     cv.getContext("2d").clearRect(0, 0, cv.offsetWidth, cv.offsetHeight);
-    (ink.pages[page] || []).forEach((s) => drawStroke(cv, s, 0));
+    (ink.pages[page] || []).forEach((s) => drawStroke(cv, place(page, s), 0));
   }
 
   function addCanvas(sheet, page) {
@@ -1006,10 +1500,10 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
     cv.addEventListener("pointerdown", onDown);
     cv.addEventListener("pointermove", onMove);
     cv.addEventListener("pointerup", onUp);
-    cv.addEventListener("pointercancel", onUp);
+    cv.addEventListener("pointercancel", onCancel);
     sheet.append(cv);
     canvases[page] = cv;
-    cv.strokes = () => ink.pages[page] || [];   // read by the PDF export
+    cv.strokes = () => (ink.pages[page] || []).map((s) => place(page, s));   // read by the PDF export
     if (ro) ro.observe(sheet);
     fit(cv);
     paintTools();
@@ -1026,7 +1520,7 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
     while (ink.pages.length < sheetList.length) ink.pages.push([]);
   }
 
-  const ro = window.ResizeObserver ? new ResizeObserver(() => canvases.forEach((cv) => cv && fit(cv))) : null;
+  const ro = window.ResizeObserver ? new ResizeObserver(() => { blocks = null; canvases.forEach((cv) => cv && fit(cv)); redraw(0); }) : null;
   if (ro) ro.observe(sheet0);
   addCanvas(sheet0, 0);
 
@@ -1039,16 +1533,28 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
 
   function eraseAt(page, p) {
     const S = ink.pages[page];
-    const keep = S.filter((s) => !s.pts.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < ERASE_R + s.w));
+    const keep = S.filter((s) => !place(page, s).pts.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < ERASE_R + s.w));
     if (keep.length !== S.length) { ink.pages[page] = keep; changed = true; redraw(page); }
   }
 
   function onDown(e) {
     if (!ink.tool) return;   // pen and eraser off: let the page's text, sliders and widgets take the tap
-    const cv = e.currentTarget, page = Number(cv.dataset.page);
+    const cv = e.currentTarget, page = Number(cv.dataset.page), pen = e.pointerType === "pen";
+    if (e.button > 0) return;
     e.preventDefault();
+    if (pen) {
+      if (!penSeen) { penSeen = true; try { localStorage.setItem(PEN_KEY, "1"); } catch { /* storage full */ } }
+      penAt = Date.now();
+      pan = null;
+      if (active && !active.pen) dropStroke();   // the palm landed first: forget what it drew
+    }
+    if (active) return;   // one pointer draws at a time
     try { cv.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-    active = { cv, page };
+    if (e.pointerType === "touch" && penSeen) {
+      if (!pan && Date.now() - penAt > 500) pan = { id: e.pointerId, y: e.clientY, x: e.clientX, on: false };
+      return;
+    }
+    active = { cv, page, id: e.pointerId, pen, erased: ink.pages[page] };
     fit(cv);
     const p = pt(e, cv);
     if (ink.tool === "pen") {
@@ -1063,25 +1569,60 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
     }
   }
 
+  function addPoint(p) {   // a point less than a pixel from the last one adds size and nothing you can see
+    const last = cur.pts[cur.pts.length - 1];
+    if (Math.hypot(p[0] - last[0], p[1] - last[1]) >= 0.9) cur.pts.push(p);
+  }
+
   function onMove(e) {
-    if (!active) return;
+    if (pan && e.pointerId === pan.id) {
+      const dy = e.clientY - pan.y;
+      if (pan.on || Math.abs(dy) > 8) { window.scrollBy(0, -dy); pan.on = true; pan.y = e.clientY; }
+      return;
+    }
+    if (!active || e.pointerId !== active.id) return;
+    if (active.pen) penAt = Date.now();
     const cv = active.cv;
     if (cur) {
       const evs = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
-      const list = evs.length ? evs : [e];
       const before = cur.pts.length;
-      for (const q of list) cur.pts.push(pt(q, cv));
-      drawStroke(cv, cur, Math.max(0, before - 1));
+      for (const q of evs.length ? evs : [e]) addPoint(pt(q, cv));
+      if (cur.pts.length > before) drawStroke(cv, cur, before - 1);
     } else if (erasing) {
       eraseAt(active.page, pt(e, cv));
     }
   }
 
-  function onUp() {
-    cur = null;
-    erasing = false;
-    active = null;
-    if (changed) { changed = false; commit(); }
+  function endPointer() {
+    if (active && active.pen) penAt = Date.now();
+    cur = active = null;
+    erasing = changed = false;
+  }
+
+  function onUp(e) {
+    if (pan && e.pointerId === pan.id) { pan = null; return; }
+    if (!active || e.pointerId !== active.id) return;
+    if (cur && active.page === 0) {
+      prevAnchor = N.anchorStroke(cur, layout(), prevAnchor);
+      if (prevAnchor) cur.a = prevAnchor;
+    }
+    const save = changed;
+    endPointer();
+    if (save) commit();
+  }
+
+  // Undo whatever the current touch has done, as if it never landed.
+  function dropStroke() {
+    const page = active.page;
+    if (cur) { ink.pages[page] = ink.pages[page].filter((s) => s !== cur); hist.pop(); } else ink.pages[page] = active.erased;
+    endPointer();
+    redraw(page);
+  }
+
+  // The system took the pointer. For a finger that means it was a palm or a gesture; for a pen, keep what was written.
+  function onCancel(e) {
+    if (active && e.pointerId === active.id && !active.pen && e.pointerType === "touch") return dropStroke();
+    onUp(e);
   }
 
   function undo() {
@@ -1098,14 +1639,12 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
 
   /* saving: local on every change, GitHub debounced */
   function saveLocal() {
-    try { localStorage.setItem(localKey, JSON.stringify({ pages: ink.pages })); } catch { /* storage full: keep it on screen */ }
+    try { localStorage.setItem(localKey, JSON.stringify({ pages: ink.pages })); return true; } catch { return false; }
   }
 
   function commit() {
-    saveLocal();
     ink.dirty = true;
-    setSave("local");
-    scheduleSync();
+    if (saveLocal()) { setSave("local"); scheduleSync(); } else pushInk();   // this device is full: GitHub is the only safe place
   }
 
   function scheduleSync() {
@@ -1114,9 +1653,7 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
   }
 
   function mergeRemote(text) {
-    let remote = null;
-    try { remote = JSON.parse(text).pages; } catch { remote = null; }
-    ink.pages = mergePages(ink.pages, cleanPages(remote));
+    ink.pages = mergePages(ink.pages, parseInk(text));
     syncSheets();
     canvases.forEach((_, i) => redraw(i));
     saveLocal();
@@ -1125,7 +1662,7 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
   async function pushInk() {
     clearTimeout(ink.timer);
     ink.timer = null;
-    if (!ink.dirty) return;
+    if (!ink.dirty || blocked) return;
     if (ink.syncing) { ink.again = true; return; }
     ink.syncing = true;
     let failed = false;
@@ -1149,7 +1686,8 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
       throw new Error("GitHub kept changing the ink file. Try again in a moment.");
     } catch (e) {
       failed = true;
-      if (!navigator.onLine || e instanceof TypeError) setSave("offline");
+      if (e.unreadable) { blocked = true; setSave("error", e.message); }
+      else if (!navigator.onLine || e instanceof TypeError) setSave("offline");
       else setSave("error", `Couldn't save to GitHub: ${e.message}`);
     } finally {
       ink.syncing = false;
@@ -1167,13 +1705,12 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
     try {
       remote = await readFile(inkPath);
       if (disposed) return;
-      if (remote) {
-        try { remotePages = cleanPages(JSON.parse(remote.text).pages); } catch { remotePages = [[]]; }
-      }
+      if (remote) remotePages = parseInk(remote.text);
       ink.sha = remote ? remote.sha : null;
     } catch (e) {
       if (disposed) return;
       if (e.auth) return showNotice(noticeBox, e);
+      if (e.unreadable) { blocked = true; showNotice(noticeBox, e); }
       setSave("offline");   // keep working from this device's copy; the next save merges with GitHub
       ink.sha = null;
     }
@@ -1217,6 +1754,7 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
 
   paintTools();
   loadInk();
+  return { show(on) { for (const cv of canvases) if (cv) cv.hidden = !on; if (on) { blocks = null; fit(canvases[0]); redraw(0); } } };
 }
 
 /* ---------- settings ---------- */
@@ -1227,8 +1765,12 @@ document.getElementById("settingsBtn").addEventListener("click", () => {
   dialog.showModal();
 });
 document.getElementById("settingsClose").addEventListener("click", () => dialog.close());
-document.getElementById("signOut").addEventListener("click", () => {
+document.getElementById("signOut").addEventListener("click", async () => {
+  await recorder.stop();
+  const unsent = (await Store.recs().catch(() => [])).filter((r) => !r.sent).length;
+  if (unsent && !confirm(`${unsent === 1 ? "A recording hasn't" : unsent + " recordings haven't"} been made into notes yet. Sign out and delete ${unsent === 1 ? "it" : "them"}?`)) return;
   if (leave) { const f = leave; leave = null; f(); }
+  await Store.wipe().catch(() => {});
   for (const k of Object.keys(localStorage)) if (k.startsWith("lemma.")) localStorage.removeItem(k);
   cfg = null;
   dialog.close();

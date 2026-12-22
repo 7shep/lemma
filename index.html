@@ -57,10 +57,11 @@ h2.section { margin: 36px 0 14px; font-size: 13px; text-transform: uppercase; le
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 .btn.block { width: 100%; }
 
-.live { background: var(--ink); color: #fff; border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+.live { position: sticky; top: 56px; z-index: 5; background: var(--ink); color: #fff; padding: 10px 16px; display: flex; flex-direction: column; gap: 6px; }
 .live .top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .live .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--rec); animation: pulse 1.6s infinite; flex: none; }
-.live .text { color: #E6E8EC; min-height: 3em; max-height: 40vh; overflow-y: auto; white-space: pre-wrap; }
+.live .text { color: #E6E8EC; max-height: 4.5em; overflow-y: auto; white-space: pre-wrap; }
+.live:not([hidden]) ~ main .toolbar { position: static; }
 .live .interim { color: #9AA3B2; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(214,59,59,.45); } 70% { box-shadow: 0 0 0 14px rgba(214,59,59,0); } 100% { box-shadow: 0 0 0 0 rgba(214,59,59,0); } }
 @media (prefers-reduced-motion: reduce) { .live .dot { animation: none; } }
@@ -73,7 +74,6 @@ h2.section { margin: 36px 0 14px; font-size: 13px; text-transform: uppercase; le
 .compose .row > * { flex: 1 1 200px; }
 .compose .row .btn { flex: 0 0 auto; }
 .hint { font-size: 13px; color: var(--muted); margin: 6px 0 0; }
-.draft { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
 
 .folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 32px 20px; }
 .folder { display: flex; flex-direction: column; gap: 6px; text-decoration: none; color: var(--ink); min-height: 44px; }
@@ -112,6 +112,17 @@ h2.section { margin: 36px 0 14px; font-size: 13px; text-transform: uppercase; le
 .pages { background: var(--bg-notes); padding: 24px 12px 64px; }
 .sheet { position: relative; max-width: 864px; margin: 0 auto 32px; padding: 40px 56px 64px; background-color: #fff; background-image: linear-gradient(#E4EAF3 1px, transparent 1px), linear-gradient(90deg, #E4EAF3 1px, transparent 1px); background-size: 24px 24px; background-position: -1px -1px; box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 8px 24px rgba(0,0,0,.06); border-radius: 4px; font: 16px/24px var(--serif); color: var(--ink-2); }
 .sheet.blank { height: 1104px; padding: 0; }
+.sheet.own { min-height: 1104px; }
+.sheet h3, .sheet h4, .sheet h5, .sheet h6 { margin: 20px 0 8px; font: 700 18px/26px var(--sans); }
+.sheet pre, .qa pre { overflow-x: auto; }
+.notebar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 8px 12px; background: var(--card); border-bottom: 1px solid var(--line); }
+.notebar .btn, .actionbar .btn { display: inline-flex; align-items: center; text-decoration: none; }
+main.bleed > div > .notice { margin: 12px; }
+.typing { display: block; width: 100%; min-height: 60vh; resize: none; overflow: hidden; border: 0; padding: 0; background: none; font: 16px/24px var(--sans); }
+.typing:focus-visible { outline: none; }
+.sheet .srcs { margin: 4px 0 0; font: 13px/20px var(--sans); color: var(--muted); }
+.src { display: inline; margin-right: 12px; padding: 6px 0; border: 0; background: none; color: var(--accent); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
+.srctext { max-height: 50vh; overflow-y: auto; white-space: pre-wrap; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
 .sheet h1 { margin: 0; font: 700 34px/44px var(--sans); letter-spacing: -.01em; }
 .sheet .meta { margin: 4px 0 24px; font: 13px/20px var(--sans); color: var(--muted); }
 .sheet h2 { margin: 32px 0 12px; font: 700 22px/32px var(--sans); border-bottom: 2px solid var(--ink); padding-bottom: 4px; }
@@ -143,6 +154,36 @@ h2.section { margin: 36px 0 14px; font-size: 13px; text-transform: uppercase; le
 .dialog h2 { margin: 0 0 12px; font: 700 20px var(--display); }
 .dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; flex-wrap: wrap; }
 
+.dialog.wide { width: min(680px, calc(100vw - 32px)); }
+.field select { width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fff; }
+.compose label.check, .field label.check, .check { display: flex; align-items: center; gap: 10px; min-height: 40px; margin: 0; font-size: 14px; font-weight: 400; }
+.compose .check input, .field .check input { width: 18px; height: 18px; flex: none; }
+.picks { max-height: 40vh; overflow-y: auto; margin-top: 12px; }
+.compose label.filebtn { display: inline-flex; align-items: center; margin: 0; font-size: 15px; }
+.compose .filebtn:has(+ input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
+.compose { position: relative; }
+.compose input.sr-only { width: 1px; padding: 0; border: 0; }
+.chips { list-style: none; margin: 0 0 10px; padding: 0; }
+.chips li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; border-bottom: 1px solid var(--rule); }
+.chips li > span { flex: 1 1 200px; overflow-wrap: anywhere; }
+.linkbtn.danger { color: var(--danger); }
+.list .grow { flex: 1 1 220px; }
+.list a.linkbtn { flex: none; color: var(--accent); }
+.list .snippet { flex: 1 1 100%; margin: 0; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
+.search { width: 100%; min-height: 44px; margin-bottom: 28px; border: 1px solid var(--line); border-radius: 10px; padding: 0 14px; background: #fff; }
+.results { margin-bottom: 24px; }
+.sectionbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 36px 0 14px; }
+.sectionbar h2.section { margin: 0 auto 0 0; }
+.actionbar { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 16px; }
+.card .actionbar { margin: 16px 0 0; }
+.card > p:first-child { margin-top: 0; }
+.qtop { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font-size: 14px; color: var(--muted); }
+progress { width: 100%; height: 6px; margin: 10px 0 16px; accent-color: var(--accent); }
+.question { margin-bottom: 16px; }
+.qa { font: 18px/28px var(--serif); overflow-wrap: anywhere; }
+.qa .katex-display { overflow-x: auto; overflow-y: hidden; }
+.qa > :first-child { margin-top: 0; }
+.qhint summary { min-height: 44px; display: inline-flex; align-items: center; color: var(--accent); font-weight: 600; cursor: pointer; }
 .page-title { margin: 12px 0 16px; font: 700 26px/1.2 var(--display); }
 main.wrap.bleed { max-width: none; padding: 0; }
 .live .top .btn { margin-left: auto; }
@@ -170,12 +211,18 @@ main.wrap.bleed { max-width: none; padding: 0; }
   <button class="iconbtn" id="settingsBtn" type="button" aria-label="Settings" title="Settings">⚙</button>
 </header>
 
+<section class="live" id="live" aria-label="Recording" hidden>
+  <div class="top"><span class="dot" aria-hidden="true"></span><b>Recording</b><span class="timer">00:00</span><button class="btn" type="button">Stop</button></div>
+  <div class="text"><span class="final"></span><span class="interim"></span></div>
+  <div class="warn" aria-live="polite"></div>
+</section>
+
 <main class="wrap" id="app" aria-live="off"></main>
 
 <dialog class="dialog" id="settings" aria-labelledby="settingsTitle">
   <h2 id="settingsTitle">Settings</h2>
   <p>Notes repo: <b id="settingsRepo"></b></p>
-  <p class="hint">Lemma keeps its settings and drafts on this device only. Signing out removes Lemma's data from this browser.</p>
+  <p class="hint">Lemma keeps its settings and recordings on this device only. Signing out removes Lemma's data from this browser.</p>
   <div class="actions">
     <button class="btn" type="button" id="settingsClose">Close</button>
     <button class="btn danger" type="button" id="signOut">Sign out</button>
@@ -187,6 +234,8 @@ main.wrap.bleed { max-width: none; padding: 0; }
 <script src="static/vectors.js"></script>
 <script src="static/widgetlogic.js"></script>
 <script src="static/widgets.js"></script>
+<script src="static/notelogic.js"></script>
+<script src="static/device.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

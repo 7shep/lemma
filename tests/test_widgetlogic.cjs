@@ -107,16 +107,30 @@ assert.equal(L.growthValue({ "n!": 1 }, 5), 120);
 assert.equal(L.growthValue({ "2^n": 1 }, 2048), Infinity);
 assert.equal(L.growthValue({ "n!": 0, n: 1 }, 2048), 2048);      // a zero coefficient never turns into NaN
 assert.equal(L.sanitize({ type: "growth", functions: [{ label: "f", terms: { toString: 1 } }] }), null);
-assert.deepEqual(L.sanitize({ type: "growth", functions: [{ label: "f", terms: { n: 1, "1": -2 } }] }).functions[0].terms, { "1": 0, n: 1 });
+assert.deepEqual(L.sanitize({ type: "growth", functions: [{ label: "f", terms: { n: 1, "1": 2 } }] }).functions[0].terms, { "1": 2, n: 1 });
+assert.equal(L.sanitize({ type: "growth", functions: [{ label: "f", terms: { n: 1, "1": -2 } }] }), null);
 
 // sanitize mirrors spec.py
 assert.equal(L.sanitize({ type: "nope" }), null);
 assert.deepEqual(L.sanitize({ type: "function_plot", kind: "polynomial", params: [1, -3, 2] }).params, [1, -3, 2, 0]);
-assert.deepEqual(L.sanitize({ type: "function_plot", kind: "polynomial", params: [99, 0, 0, 0] }).params, [10, 0, 0, 0]);
-assert.equal(L.sanitize({ type: "function_plot", kind: "sine", params: [1, 0, 0, 0] }).params[1], 1);
+assert.deepEqual(L.sanitize({ type: "function_plot", kind: "polynomial", params: [99, 0, 0, 0] }).params, [99, 0, 0, 0]);
+assert.equal(L.sanitize({ type: "function_plot", kind: "sine", params: [1, 0, 0, 0] }), null);
 assert.equal(L.sanitize({ type: "function_plot", kind: "polynomial", params: [1, 2, 3, 4, 5] }), null);
 assert.equal(L.sanitize({ type: "distribution", kind: "normal", params: [0] }), null);
-assert.deepEqual(L.sanitize({ type: "distribution", kind: "normal", params: [0, 0] }).params, [0, 0.1]);
+assert.equal(L.sanitize({ type: "distribution", kind: "normal", params: [0, 0] }), null);
+// the lecture's numbers survive: N(70, 8) used to be drawn as N(10, 5)
+for (const [kind, params] of [["normal", [70, 8]], ["poisson", [40]], ["uniform", [0, 60]], ["binomial", [100, 0.3]], ["exponential", [0.004]]]) {
+  assert.deepEqual(L.sanitize({ type: "distribution", kind, params }).params, params);
+  const [lo, hi] = L.distRange(kind, params), mean = L.distStats(kind, params).mean;
+  assert.ok(lo <= mean && mean <= hi, kind + " mean is on the page");
+}
+near(L.distCdf("binomial", [1000, 0.5], 500), 0.5126, 1e-3, "a big binomial still adds up");
+// a slider must be able to hold the value exactly, or the browser snaps it to something else
+for (const [v, min, max, step] of [[70, -10, 10, 0.1], [2.35, 0.1, 5, 0.1], [0.125, 0, 1, 0.01], [0.004, 0.1, 5, 0.1], [-250, -10, 10, 0.1], [8, 0.1, 5, 0.1], [3, -10, 10, 0.1]]) {
+  const r = L.sliderRange(v, min, max, step), n = (v - r.min) / r.step;
+  assert.ok(r.min <= v && v <= r.max && Math.abs(n - Math.round(n)) < 1e-6, `${v} fits ${JSON.stringify(r)}`);
+}
+assert.deepEqual(L.sliderRange(3, -10, 10, 0.1), { min: -10, max: 10, step: 0.1 });
 assert.equal(L.sanitize({ type: "distribution", kind: "uniform", params: [3, 3] }), null);
 assert.equal(L.sanitize({ type: "tree", kind: "bst", values: [] }), null);
 assert.equal(L.sanitize({ type: "tree", kind: "bst", values: ["a"] }), null);
@@ -146,5 +160,14 @@ assert.equal(L.sanitize({ type: "custom", blocks: [] }), null);
 const ids = [{ id: "a" }, { id: "b" }, { id: "c" }];
 assert.deepEqual(L.layers(ids, [{ from: "a", to: "b" }, { from: "a", to: "c" }]), [["a"], ["b", "c"]]);
 assert.equal(L.layers(ids, [{ from: "a", to: "b" }, { from: "b", to: "c" }, { from: "c", to: "a" }]).flat().length, 3);
+
+// TeX in SVG labels becomes plain characters
+assert.equal(L.plain("$O(\\log n)$ logarithmic"), "O(log n) logarithmic");
+assert.equal(L.plain("$O(n^2)$, $\\Theta(n \\log n)$"), "O(n²), Θ(n log n)");
+assert.equal(L.plain("$\\frac{n}{2} \\le 2^{k+1}$"), "n/2 ≤ 2^(k+1)");
+assert.equal(L.plain("Position a"), "Position a");
+
+assert.deepEqual(L.wrap("Fixed-size labelled groups or repeated symbols?", 18), ["Fixed-size", "labelled groups or", "repeated symbols?"]);
+assert.deepEqual(L.wrap("Multinomial", 18), ["Multinomial"]);
 
 console.log("test_widgetlogic.cjs: all checks passed");

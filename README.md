@@ -30,10 +30,12 @@ Both write `out/<input-stem>.html` and print its absolute path. Open that file i
 
 - `notebook.py`: CLI, the prompt, `ask_llm()` (the only LLM call site), markdown to HTML, page rendering
 - `extract.py`: text from PDF, docx, pptx and audio uploads
-- `spec.py`: `validate()` for the notes document (allowlisted widgets, clamped coordinates, malformed sections dropped)
+- `spec.py`: `validate()` for the notes document (allowlisted widgets; anything malformed or undrawable is dropped, and numbers are never changed)
 - `static/vectors.js`: `project()` (pure math) and the vector projection widget
 - `static/widgetlogic.js`: pure math and step logic for the other widgets (plots, distributions, BST, graph search, stack/queue/heap), plus `sanitize()`, which mirrors `spec.py`
 - `static/widgets.js` / `static/widgets.css`: draws those widgets; `mountWidget(el)` is the entry point
+- `static/notelogic.js`: pure logic for the web app (typed Markdown, ink placement, sources, search, practice order)
+- `static/device.js`: IndexedDB storage and the lecture recorder
 - `static/style.css`: page styling
 - `examples/`: a lecture excerpt and a hand-written reply for it, plus `widget-tour` (one of every widget; `py notebook.py examples/widget-tour.txt --response examples/widget-tour.response.json`)
 - `tests/`: unit tests
@@ -44,7 +46,7 @@ Both write `out/<input-stem>.html` and print its absolute path. Open that file i
 The web app stores notes in your private notes repo. The browser writes a pending note; a GitHub Action in that repo fills it in with Claude.
 
 - `classes/<class>/lemma/<slug>.json`: the note (`status` is `pending`, `done` or `failed`). The browser writes the pending stub.
-- `classes/<class>/lemma/<slug>.ink.json`: the ink. Lemma owns it; the action never reads or touches it.
+- `classes/<class>/lemma/<slug>.ink.json`: the ink. Lemma owns it; the action never reads or touches it. Each stroke remembers the text it was written on, so it follows that text to other screen sizes. Once a stylus has been used on a device, fingers scroll and don't draw there.
 - `classes/<class>/lemma/<slug>.md`: the note as Markdown for Brain, written on success.
 
 `docs/lemma-workflow.yml` is the template for the notes repo's `.github/workflows/lemma.yml`. It needs the `CLAUDE_CODE_OAUTH_TOKEN` secret (from `claude setup-token`).
@@ -63,16 +65,26 @@ py lemma_action.py <notes_root> --response <file.json>   # offline, with a saved
 
 On a finished note, **Export** (top right) opens the print dialog; choose **Save as PDF**. Cmd+P gives the same result. `static/print.css` leaves out the app's buttons and sliders and keeps the text, formulas, diagrams and ink; stepped diagrams still on step 0 are shown at their last step.
 
-## Uploading files
+## Making a note from slides and recordings
 
-In the web app, choose a file under "Or upload a file" (PDF, Word `.docx`, slides `.pptx`, or `.mp3`/`.wav` audio, up to 40 MB). Lemma uploads it and starts the notes right away, using the class and title already chosen (the title defaults to the file name).
+On the home page, **Make notes** takes up to 5 files, a recording made in Lemma, and typed text, and writes one note from all of them. PDF, `.docx` and `.pptx` can be 40 MB; `.m4a`, `.mp3`, `.wav` and `.webm` can be 200 MB.
 
-- The browser writes `classes/<class>/lemma/<slug>.src.<ext>` and then a pending `<slug>.json` with `source: {name, ext}`. The Action finds the file from the slug and the checked extension only, never from a path in the JSON.
-- `extract.py` turns the file into text: `.docx` and `.pptx` (slides plus speaker notes) with the standard library, PDF with `pdftotext` (poppler-utils), audio with faster-whisper (`LEMMA_WHISPER_MODEL`, default `base.en`; needs `av<16`). The workflow template installs these only when needed.
-- PDF, Word and slides are also sent to Claude as page images (`pdftoppm`; Word and slides are first converted with LibreOffice), so code, formulas, tables and figures that exist only as pictures make it into the note and its widgets. Up to 80 pages / 20 MB. Claude's tools stay disabled: the images travel inside the prompt. Scanned PDFs work this way too.
-- When the note is done, the upload is deleted from the repo and its text is kept as the note's `transcript`. If it fails, the upload stays so Retry works.
-- Not supported: old `.doc`/`.ppt`. Text over 120,000 characters fails with a message.
+- **Recording.** Lemma saves real audio (about 19 MB for 80 minutes) to this browser's IndexedDB every 5 seconds and keeps the screen awake. A crash loses a few seconds. Recordings stay in the list on the home page until they are deleted; ones that became notes are removed after 7 days. Phones and iPads stop the microphone if the page is closed or the device is locked, so keep the page open. On a computer you can use the browser's live transcript instead of the audio: faster, less accurate.
+- **Files.** The browser writes `<slug>.src1.<ext>`, `.src2`, ... and then a pending `<slug>.json` with `sources: [{name, ext, parts}]`. Audio over 20 MB is split into `.p1`, `.p2`, ... which the Action joins. Files are found from the slug, a counter and a checked extension only, never from a path in the JSON. (Older notes have one `source` and `<slug>.src.<ext>`; those still work.)
+- `extract.py` turns files into text with markers the note can cite: `Page 3:`, `Slide 3:`, `[12:30]`. `.docx` and `.pptx` use the standard library, PDF `pdftotext` (poppler-utils), audio faster-whisper (`LEMMA_WHISPER_MODEL`, default `base.en`; needs `av<16`). The workflow template installs these only when needed.
+- Documents are also sent to Claude as page images (`pdftoppm`; Word and slides are first converted with LibreOffice), up to 80 pages / 20 MB per note. Claude's tools stay disabled: the images travel inside the prompt.
+- When the note is done, audio and Office files are deleted and their text is kept in the note. PDFs stay, so a source link can open the right page. Git history keeps everything that was ever uploaded, so the notes repo grows by the size of each upload. If a note fails, every upload stays so Retry works.
+- Not supported: old `.doc`/`.ppt`. Text over 120,000 characters (300,000 from several files) fails with a message.
 - Locally: `py notebook.py lecture.pdf` works on the same file types.
+
+## Studying
+
+- **Source links.** Under each section, "From: slides.pdf, page 3" or "Recording at 12:30" shows the matching text, and opens a PDF at that page.
+- **Practice.** Every new note comes with practice questions; answers and hints stay hidden until asked for. **Got it / Missed it** is saved per class in `classes/<class>/lemma/progress/practice.json`, and what you missed comes first next time. Practise one note or a whole class. Older notes have **Make practice questions**, and after a round Lemma can write new ones like those you missed (`todo: "practice"` in the note's JSON).
+- **Exam review.** On a class page, pick lectures and get one review sheet with mixed questions (`kind: "review"`, `from: [slugs]`). It is written from the notes, not the original files.
+- **Search** covers titles, notes, typed text, questions and transcripts, for one class or all of them.
+- **Blank notes.** **New blank note** makes a page to type on (headings, lists, `**bold**`, code, `$maths$`) and write on with the pen. The text lives in `<slug>.md`; the `.json` only marks it as `kind: "blank"`. If two devices change it, both versions are kept.
+- **New class** makes `classes/<class>/` with a README. "CISC 221" becomes `cisc221`.
 
 ## Tests
 
@@ -80,8 +92,9 @@ In the web app, choose a file under "Or upload a file" (PDF, Word `.docx`, slide
 py -m unittest discover -s tests
 node tests/test_vectors.cjs
 node tests/test_widgetlogic.cjs
+node tests/test_notelogic.cjs
 ```
 
 ## Status
 
-Widgets: `vector_projection`, `function_plot` (polynomial, sine, exponential, logarithm), `distribution` (normal, binomial, Poisson, exponential, uniform), `tree` (BST), `graph` (BFS/DFS), `data_structure` (stack, queue, min/max heap), `growth` (compares timing functions and Big O classes). When none of those fit, Claude composes a `custom` widget from preset blocks (formula, live values, plot, table, step-through, diagram) with sliders. Every widget has the same frame: title, content, caption. Custom widgets are data, not code: expressions are limited to arithmetic and are parsed, never evaluated as JavaScript. The prompt in `notebook.py` lists their specs; `spec.py` validates them. Input is typed or dictated text, or an uploaded PDF, `.docx`, `.pptx`, `.mp3` or `.wav` (see Uploading files). The LLM path uses the Claude Code CLI; an API-key path would go in `ask_llm()`.
+Widgets: `vector_projection`, `function_plot` (polynomial, sine, exponential, logarithm), `distribution` (normal, binomial, Poisson, exponential, uniform), `tree` (BST), `graph` (BFS/DFS), `data_structure` (stack, queue, min/max heap), `growth` (compares timing functions and Big O classes). When none of those fit, Claude composes a `custom` widget from preset blocks (formula, live values, plot, table, step-through, diagram) with sliders. Every widget has the same frame: title, content, caption. Custom widgets are data, not code: expressions are limited to arithmetic and are parsed, never evaluated as JavaScript. The prompt in `notebook.py` lists their specs; `spec.py` validates them. Input is typed or dictated text, a recording, or uploaded files (see Making a note). The LLM path uses the Claude Code CLI; an API-key path would go in `ask_llm()`.

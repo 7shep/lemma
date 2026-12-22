@@ -26,7 +26,7 @@ jobs:
           python-version: "3.12"
       - id: find
         run: python .lemma/lemma_action.py . --pending
-      # PDF uploads are read with pdftotext; MP3/WAV uploads are transcribed with faster-whisper (CPU, model base.en).
+      # PDF uploads are read with pdftotext; audio is transcribed with faster-whisper (CPU, model base.en).
       - if: steps.find.outputs.has_pending == 'true'
         run: sudo apt-get update -q && sudo apt-get install -y -q poppler-utils
       # Word files and slideshows are drawn with LibreOffice, so Claude can see their figures.

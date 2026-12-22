@@ -33,15 +33,19 @@
       window.renderMathInElement(node, { delimiters: [{ left: "$$", right: "$$", display: true }, { left: "$", right: "$", display: false }] });
     } catch (e) { /* KaTeX failed: the plain text stays */ }
   }
-  const fmt = (v) => (Math.abs(v) < 0.005 ? 0 : Math.round(v * 100) / 100).toString();
-  const f3 = (v) => (Math.round(v * 1000) / 1000).toString();
+  // Two decimals, but a small number keeps its digits: a rate of 0.004 must never read as 0.
+  const fmt = (v) => (Math.abs(v) < 1e-9 ? 0 : Math.abs(v) < 0.1 ? Number(v.toPrecision(3)) : Math.round(v * 100) / 100).toString();
+  const f3 = (v) => (Math.abs(v) < 1e-9 ? 0 : Math.abs(v) < 0.1 ? Number(v.toPrecision(3)) : Math.round(v * 1000) / 1000).toString();
 
   // A labelled range input. Returns {row, input}.
   function slider(label, min, max, step, value, onInput) {
     const id = "wg" + ++uid;
+    ({ min, max, step } = L.sliderRange(value, min, max, step));
+    const digits = Math.max(2, (String(step).split(".")[1] || "").length);   // show what was set: 0.125, not 0.13
+    const shown = (v) => (digits > 2 ? String(Number(v.toFixed(Math.min(digits, 8)))) : fmt(v));
     const out = h("output", { for: id });
     const input = h("input", { type: "range", id, min, max, step, value });
-    const show = () => { out.textContent = fmt(+input.value); };
+    const show = () => { out.textContent = shown(+input.value); };
     input.addEventListener("input", () => { show(); onInput(+input.value); });
     show();
     const lab = h("label", { for: id }, label);
@@ -99,6 +103,11 @@
   function mountFunctionPlot(el, spec) {
     const p = spec.params.slice();
     let x0 = 1;
+    // Squares are 1 by 1 unless the curve would be off the page; then each square is worth more going up.
+    const heights = Array.from({ length: 81 }, (_, i) => Math.abs(L.evalFn(spec.kind, p, -10 + i / 4))).filter(Number.isFinite).sort((a, b) => a - b);
+    const seen = heights.filter((y) => y <= 10).length / Math.max(1, heights.length);
+    const ky = seen >= 0.1 || !heights.length ? 1 : L.niceCeil(heights[Math.floor(heights.length * 0.8)] / 10);
+    const up = (y) => -Math.max(-40, Math.min(40, y / ky));
     const svg = svgRoot("-10.5 -10.5 21 21", "Graph of the function. Use the sliders to change its parameters.");
     const clipId = "wgc" + ++uid;
     const clip = s(s(svg, "defs"), "clipPath", { id: clipId });
@@ -123,16 +132,16 @@
         const x = -10 + (20 * i) / 480;
         const y = L.evalFn(spec.kind, p, x);
         if (!Number.isFinite(y)) { pen = false; continue; }
-        d += (pen ? "L" : "M") + x.toFixed(3) + " " + (-Math.max(-40, Math.min(40, y))).toFixed(3);
+        d += (pen ? "L" : "M") + x.toFixed(3) + " " + up(y).toFixed(3);
         pen = true;
       }
       curve.setAttribute("d", d);
       const y0 = L.evalFn(spec.kind, p, x0);
       if (Number.isFinite(y0)) {
         dot.style.display = guide.style.display = "";
-        dot.setAttribute("cx", x0); dot.setAttribute("cy", -Math.max(-40, Math.min(40, y0)));
+        dot.setAttribute("cx", x0); dot.setAttribute("cy", up(y0));
         guide.setAttribute("x1", x0); guide.setAttribute("x2", x0);
-        guide.setAttribute("y1", 0); guide.setAttribute("y2", -Math.max(-40, Math.min(40, y0)));
+        guide.setAttribute("y1", 0); guide.setAttribute("y2", up(y0));
         read.textContent = `x = ${fmt(x0)}   f(x) = ${fmt(y0)}`;
       } else {
         dot.style.display = guide.style.display = "none";
@@ -147,7 +156,7 @@
       controls.append(slider(name, -10, 10, 0.1, p[i], (v) => { p[i] = v; draw(); }).row);
     });
     controls.append(slider("x", -10, 10, 0.1, x0, (v) => { x0 = v; draw(); }).row);
-    el.replaceChildren(svg, info, read, controls);
+    el.replaceChildren(svg, ...(ky === 1 ? [] : [note(`Each square is 1 across and ${big(ky)} up.`)]), info, read, controls);
     draw();
   }
 
@@ -179,6 +188,7 @@
       layer.replaceChildren();
       const [lo, hi] = L.distRange(kind, p);
       tSlider.input.min = lo; tSlider.input.max = hi;
+      tSlider.input.step = discrete ? 1 : "any";
       t = Math.max(lo, Math.min(hi, t));
       tSlider.set(t);
       const sx =(x) => X0 + ((x - lo) / (hi - lo)) * (X1 - X0);
@@ -221,7 +231,7 @@
       read.textContent = `mean = ${f3(st.mean)}   variance = ${f3(st.variance)}   P(X ≤ ${discrete ? Math.round(t) : fmt(t)}) = ${f3(L.distCdf(kind, p, t))}`;
     }
 
-    const ranges = L.DIST_RANGES[kind];
+    const ranges = L.DIST_SLIDERS[kind];
     names.forEach((name, i) => {
       const step = kind === "binomial" && i === 0 ? 1 : kind === "binomial" ? 0.01 : 0.1;
       controls.append(slider(name === "lambda" ? "λ" : name === "mu" ? "μ" : name === "sigma" ? "σ" : name, ranges[i][0], ranges[i][1], step, p[i], (v) => {
@@ -260,7 +270,6 @@
     const sy = (v) => Y0 - (Math.log10(Math.max(1, v)) / yMax) * (Y0 - Y1);
 
     const read = h("div", { class: "wg-info" });
-    const table = h("table", { class: "wg-table" });
 
     function draw() {
       const n = 1 << e;
@@ -290,13 +299,6 @@
         line.style.color = colors[j];
         read.append(line);
       });
-
-      table.replaceChildren(h("tr", {}, h("th", {}, "n"), ...fs.map((f) => h("th", {}, f.label))));
-      for (let i = 0; i <= E; i++) {
-        const row = h("tr", {}, h("td", {}, String(1 << i)), ...fs.map((f) => h("td", {}, big(L.growthValue(f.terms, 1 << i)))));
-        if (i === e) row.className = "on";
-        table.append(row);
-      }
     }
 
     const nRow = slider("n", 0, E, 1, e, (v) => { e = v; nRow.row.querySelector("output").textContent = String(1 << e); draw(); });
@@ -304,7 +306,7 @@
     const sel = h("select", { "aria-label": "Multiply n by" });
     [2, 3, 10].forEach((v) => sel.append(h("option", { value: v }, "× " + v)));
     sel.addEventListener("change", () => { k = +sel.value; draw(); });
-    el.replaceChildren(svg, read, nRow.row, h("div", { class: "wg-row" }, h("label", {}, "grow"), sel), table);
+    el.replaceChildren(svg, read, nRow.row, h("div", { class: "wg-row" }, h("label", {}, "grow"), sel));
     draw();
   }
 
@@ -572,7 +574,7 @@
             s(layer, "text", { x: sx(t), y: Y0 + 4.2, class: "wg-dtick", "text-anchor": "middle" }, fmt(t));
           }
           s(layer, "line", { x1: X0, y1: sy(0), x2: X1, y2: sy(0), class: "wg-axis2" });
-          s(layer, "text", { x: X1, y: H - 0.6, class: "wg-dtick", "text-anchor": "end" }, b.x.label);
+          s(layer, "text", { x: X1, y: H - 0.6, class: "wg-dtick", "text-anchor": "end" }, L.plain(b.x.label));
           data.forEach((pts, k) => {
             let d = "", pen = false;
             for (const [x, y] of pts) {
@@ -602,7 +604,7 @@
         const step = b.steps[k];
         lines.forEach((l, i) => l.classList.toggle("on", step.line === i + 1));
         const mark = new Set(step.mark || []);
-        cells.replaceChildren(...(step.cells || []).map((c, i) => h("div", { class: mark.has(i) ? "lw-cell on" : "lw-cell" }, h("b", {}, c), h("small", {}, String(i)))));
+        cells.replaceChildren(...(step.cells || []).map((c, i) => h("div", { class: mark.has(i) ? "lw-cell on" : "lw-cell" }, rich("b", {}, c), h("small", {}, String(i)))));
         vars.replaceChildren(...(step.vars || []).map(([name, value]) => rich("span", {}, `${name} = ${value}`)));
         text.textContent = step.text;
         typeset(text);
@@ -620,9 +622,11 @@
 
     diagram(b) {
       const lay = L.layers(b.nodes, b.edges);
-      const NH = 7, at = {};
-      const wide = (t) => Math.max(12, Math.min(30, t.replace(/\$/g, "").length * 1.7 + 5));
-      const NW = Math.max(...b.nodes.map((n) => wide(n.label)));
+      const at = {}, LH = 3.2;                 // LH: line height of a wrapped label
+      const text = new Map(b.nodes.map((n) => [n.id, L.wrap(L.plain(n.label), 18)]));
+      const longest = (lines) => Math.max(...lines.map((t) => t.length));
+      const NW = Math.max(...[...text.values()].map((l) => Math.max(12, Math.min(34, longest(l) * 1.7 + 5))));
+      const NH = 7 + (Math.max(...[...text.values()].map((l) => l.length)) - 1) * LH;
       // A left-to-right chain too long for the card is stacked instead.
       const right = b.layout === "right" && lay.length * (NW + 10) <= 135;
       let W, H;
@@ -644,7 +648,7 @@
         }));
       }
       const VW = W + 2, off = 1;
-      const svg = svgRoot(`0 0 ${VW} ${H}`, "Diagram: " + b.nodes.map((n) => n.label).join(", "));
+      const svg = svgRoot(`0 0 ${VW} ${H}`, "Diagram: " + b.nodes.map((n) => L.plain(n.label)).join(", "));
       svg.classList.add("lw-diagram");
       svg.style.width = VW * 5 + "px";      // wider than the card: scroll, don't shrink
       const mid = "wgd" + ++uid;
@@ -656,13 +660,14 @@
         const dx = x2 - x1, dy = y2 - y1;
         const cut = Math.min(dx ? (NW / 2) / Math.abs(dx) : Infinity, dy ? (NH / 2) / Math.abs(dy) : Infinity);
         s(g, "line", { x1: x1 + dx * cut, y1: y1 + dy * cut, x2: x2 - dx * cut, y2: y2 - dy * cut, class: "wg-edge2", "marker-end": `url(#${mid})` });
-        if (e.label) s(g, "text", { x: (x1 + x2) / 2 + 1, y: (y1 + y2) / 2, class: "wg-dtick" }, e.label);
+        if (e.label) s(g, "text", { x: (x1 + x2) / 2 + 1, y: (y1 + y2) / 2, class: "wg-dtick" }, L.plain(e.label));
       }
       for (const n of b.nodes) {
         const [x, y] = at[n.id];
         s(g, "rect", { x: x - NW / 2, y: y - NH / 2, width: NW, height: NH, rx: 1.6, fill: "#fff", stroke: C.ink });
-        // SVG text can't hold KaTeX, so show maths markers as plain characters.
-        s(g, "text", { x, y: y + 1, class: "lw-nodelabel", "text-anchor": "middle" }, n.label.replace(/\$/g, ""));
+        // SVG text can't hold KaTeX, so show maths as plain characters.
+        const lines = text.get(n.id);
+        lines.forEach((t, i) => s(g, "text", { x, y: y + 1 + (i - (lines.length - 1) / 2) * LH, class: "lw-nodelabel", "text-anchor": "middle" }, t));
       }
       return { node: h("div", { class: "lw-scroll" }, svg) };
     },

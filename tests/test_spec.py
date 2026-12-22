@@ -18,10 +18,11 @@ class SpecTests(unittest.TestCase):
         doc = validate(widget_doc({"type": "pie_chart", "a": [1, 0], "b": [0, 1]}))
         self.assertIsNone(doc["sections"][0]["widget"])
 
-    def test_coords_clamped_to_ten(self):
+    def test_big_coords_are_kept_and_absurd_ones_dropped(self):
         doc = validate(widget_doc({"type": "vector_projection", "a": [50, -99], "b": [3, 4]}))
-        self.assertEqual(doc["sections"][0]["widget"]["a"], [10.0, -10.0])
-        self.assertEqual(doc["sections"][0]["widget"]["b"], [3.0, 4.0])
+        self.assertEqual(doc["sections"][0]["widget"]["a"], [50.0, -99.0])
+        doc = validate(widget_doc({"type": "vector_projection", "a": [1e9, 1], "b": [3, 4]}))
+        self.assertIsNone(doc["sections"][0]["widget"])
 
     def test_malformed_sections_dropped(self):
         raw = {"title": "T", "sections": [
@@ -69,23 +70,19 @@ class SpecTests(unittest.TestCase):
         self.assertEqual(validate({"title": "T", "sections": "nope"}), {"title": "T", "sections": []})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class NewWidgetTests(unittest.TestCase):
     def check(self, widget):
         return validate(widget_doc(widget))["sections"][0]["widget"]
 
-    def test_function_plot_pads_and_clamps(self):
+    def test_function_plot_pads_and_never_clamps(self):
         w = self.check({"type": "function_plot", "kind": "polynomial", "params": [1, -3, 2]})
         self.assertEqual(w["params"], [1.0, -3.0, 2.0, 0.0])
         w = self.check({"type": "function_plot", "kind": "exponential", "params": [50, 1, 0]})
-        self.assertEqual(w["params"], [10.0, 1.0, 0.0])
-
-    def test_sine_frequency_zero_becomes_one(self):
-        w = self.check({"type": "function_plot", "kind": "sine", "params": [1, 0, 0, 0]})
-        self.assertEqual(w["params"][1], 1.0)
+        self.assertEqual(w["params"], [50.0, 1.0, 0.0])
+        for kind, params in (("sine", [1, 0, 0, 0]), ("sine", [1, 300, 0, 0]), ("logarithm", [1, 50, 0]), ("exponential", [1, 11, 0])):
+            with self.subTest(kind=kind, params=params):
+                self.assertIsNone(self.check({"type": "function_plot", "kind": kind, "params": params}))
 
     def test_function_plot_rejects_bad_input(self):
         for w in (
@@ -97,11 +94,17 @@ class NewWidgetTests(unittest.TestCase):
             with self.subTest(w=w):
                 self.assertIsNone(self.check(w))
 
-    def test_distribution_clamps_and_rounds(self):
-        w = self.check({"type": "distribution", "kind": "binomial", "params": [10.4, 2]})
-        self.assertEqual(w["params"], [10.0, 1.0])
-        w = self.check({"type": "distribution", "kind": "normal", "params": [0, 0]})
-        self.assertEqual(w["params"], [0.0, 0.1])
+    def test_distribution_keeps_the_lectures_numbers(self):
+        # STAT 252: N(70, 8) used to be drawn as N(10, 5)
+        for kind, params in (("normal", [70, 8]), ("poisson", [40]), ("uniform", [0, 60]), ("binomial", [100, 0.3]),
+                             ("exponential", [0.02]), ("normal", [1000, 10])):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.check({"type": "distribution", "kind": kind, "params": params})["params"], params)
+
+    def test_distribution_drops_what_it_cannot_draw(self):
+        for kind, params in (("binomial", [10.4, 0.5]), ("binomial", [10, 2]), ("normal", [0, 0]), ("poisson", [-1]), ("binomial", [5000, 0.5])):
+            with self.subTest(kind=kind, params=params):
+                self.assertIsNone(self.check({"type": "distribution", "kind": kind, "params": params}))
 
     def test_distribution_rejects_bad_input(self):
         for w in (
@@ -116,8 +119,8 @@ class NewWidgetTests(unittest.TestCase):
 
     def test_tree(self):
         w = self.check({"type": "tree", "kind": "bst", "values": [5, 3, 8, 500]})
-        self.assertEqual(w["values"], [5, 3, 8, 99])
-        for bad in ([], ["a"], list(range(16)), "5 3 8"):
+        self.assertEqual(w["values"], [5, 3, 8, 500])
+        for bad in ([], [2.5], [5000], ["a"], list(range(16)), "5 3 8"):
             with self.subTest(bad=bad):
                 self.assertIsNone(self.check({"type": "tree", "kind": "bst", "values": bad}))
         self.assertIsNone(self.check({"type": "tree", "kind": "avl", "values": [1]}))
@@ -150,9 +153,10 @@ class GrowthTests(unittest.TestCase):
     def check(self, functions):
         return validate(widget_doc({"type": "growth", "functions": functions}))["sections"][0]["widget"]
 
-    def test_valid_and_clamped(self):
-        w = self.check([{"label": "A2", "terms": {"n^2": 2, "n": 3, "1": -5}}])
-        self.assertEqual(w["functions"][0]["terms"], {"1": 0.0, "n": 3.0, "n^2": 2.0})
+    def test_valid_and_never_altered(self):
+        w = self.check([{"label": "A2", "terms": {"n^2": 2, "n": 3, "1": 5}}])
+        self.assertEqual(w["functions"][0]["terms"], {"1": 5.0, "n": 3.0, "n^2": 2.0})
+        self.assertIsNone(self.check([{"label": "A2", "terms": {"n^2": 2, "n": 3, "1": -5}}]))
 
     def test_rejects_bad_input(self):
         ok = {"label": "f", "terms": {"n": 1}}
@@ -189,13 +193,22 @@ class CustomWidgetTests(unittest.TestCase):
             with self.subTest(expr=expr[:30]):
                 self.assertIsNone(self.values(expr))
 
+    def test_blank_table_header_and_long_diagram_labels_are_kept(self):
+        table = {"kind": "table", "columns": ["", "Positive"], "rows": [["Flu", "90"]]}
+        self.assertEqual(self.check(table)["blocks"][0]["columns"], ["", "Positive"])
+        diagram = {"kind": "diagram", "nodes": [{"id": "a", "label": "x" * 60}, {"id": "b", "label": "b"}], "edges": []}
+        self.assertEqual(len(self.check(diagram)["blocks"][0]["nodes"]), 2)
+        diagram["nodes"][0]["label"] = "x" * 61
+        self.assertIsNone(self.check(diagram))
+
     def test_controls_are_checked(self):
         bad = [{"name": "x", "min": 0, "max": 1}, {"name": "sin", "min": 0, "max": 1}, {"name": "A b", "min": 0, "max": 1},
                {"name": "k", "min": 1, "max": 1}]
         self.assertEqual(self.check({"kind": "formula", "tex": "a"}, controls=bad)["controls"], [])
         bad = bad[1:]
-        w = self.check({"kind": "formula", "tex": "a"}, controls=bad + [{"name": "n", "min": 1, "max": 9, "value": 99}])
-        self.assertEqual([(c["name"], c["value"]) for c in w["controls"]], [("n", 9)])
+        w = self.check({"kind": "formula", "tex": "a"}, controls=bad + [{"name": "n", "min": 1, "max": 9, "value": 7},
+                                                                             {"name": "m", "min": 1, "max": 9, "value": 99}])
+        self.assertEqual([(c["name"], c["value"]) for c in w["controls"]], [("n", 7)])
 
     def test_bad_block_is_dropped_and_the_rest_kept(self):
         w = self.check({"kind": "formula", "tex": "a^2"}, {"kind": "html", "html": "<script>"},
@@ -215,3 +228,23 @@ class CustomWidgetTests(unittest.TestCase):
     def test_title_and_caption_are_kept_on_every_type(self):
         w = validate(widget_doc({"type": "tree", "kind": "bst", "values": [1], "title": "T", "caption": "C"}))["sections"][0]["widget"]
         self.assertEqual((w["title"], w["caption"]), ("T", "C"))
+
+
+class SourcesAndPracticeTests(unittest.TestCase):
+    def test_sources_are_checked(self):
+        s = dict(GOOD_SECTION, sources=[{"doc": 1, "page": 3}, {"doc": 2, "time": "12:30"}, {"page": 2}, {"doc": 0, "page": 1},
+                                        {"doc": 2, "time": "<b>"}, "x", {"doc": 1, "page": 3}])
+        self.assertEqual(validate({"sections": [s]})["sections"][0]["sources"],
+                         [{"doc": 1, "page": 3}, {"doc": 2, "time": "12:30"}, {"doc": 1, "page": 2}, {"doc": 2}])
+        self.assertNotIn("sources", validate({"sections": [dict(GOOD_SECTION, sources="x")]})["sections"][0])
+
+    def test_practice_points_at_the_right_section_after_a_drop(self):
+        doc = validate({"sections": [{"heading": "", "markdown": "dropped"}, dict(GOOD_SECTION, heading="Bayes")], "practice": [
+            {"question": "Q1", "answer": "A1", "section": 2, "hint": "h"}, {"question": "Q1", "answer": "again"},
+            {"question": "Q2"}, {"question": "Q3", "answer": "A3", "section": 1}, 7]})
+        self.assertEqual(doc["practice"], [{"question": "Q1", "answer": "A1", "hint": "h", "section": "Bayes"},
+                                           {"question": "Q3", "answer": "A3"}])
+
+
+if __name__ == "__main__":
+    unittest.main()

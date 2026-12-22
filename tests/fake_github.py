@@ -87,9 +87,10 @@ class Handler(BaseHTTPRequestHandler):
         data = target.read_bytes()
         if "raw" in self.headers.get("Accept", ""):
             return self._send(200, data, "text/plain; charset=utf-8")
+        big = len(data) > 1024 * 1024   # the real API leaves the content out over 1 MB
         return self._send(200, {
-            "name": target.name, "path": rel, "type": "file", "sha": sha_of(data),
-            "content": base64.b64encode(data).decode("ascii"), "encoding": "base64",
+            "name": target.name, "path": rel, "type": "file", "sha": sha_of(data), "size": len(data),
+            "content": "" if big else base64.b64encode(data).decode("ascii"), "encoding": "none" if big else "base64",
         })
 
     def do_PUT(self):
