@@ -8,6 +8,10 @@ assert.equal(N.classSlug("stat-263"), "stat263");
 assert.equal(N.classSlug("Linear Algebra II"), "linear-algebra-ii");
 assert.equal(N.classSlug("!!"), "");
 
+assert.equal(N.className("cisc235"), "CISC 235");
+assert.equal(N.className("linear-algebra-ii"), "Linear algebra ii");
+assert.equal(N.className("lemma-test"), "Lemma test");
+
 // typed notes: everything is escaped, maths and code are left alone
 const md = N.markdown("# Heaps\nA **min-heap** with $a<b$ and `x*y`\n- one\n- two\n\n$$\nx = 1\n$$\n```\nif a < b:\n    go()\n```\n<img src=x onerror=alert(1)>");
 for (const want of ["<h3>Heaps</h3>", "<strong>min-heap</strong>", "$a&lt;b$", "<code>x*y</code>", "<ul><li>one</li><li>two</li></ul>",

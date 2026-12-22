@@ -14,6 +14,14 @@
     return slugify(s).replace(/^([a-z]{2,5})-(\d{3}[a-z]?)(?=-|$)/, "$1$2").slice(0, 40).replace(/-+$/, "");
   }
 
+  // How a class folder reads on screen: "cisc235" is CISC 235, "linear-algebra" is Linear algebra.
+  function className(slug) {
+    const m = String(slug).match(/^([a-z]{2,5})(\d{3}[a-z]?)(?:-(.+))?$/);
+    if (m) return `${m[1].toUpperCase()} ${m[2].toUpperCase()}${m[3] ? " " + m[3].replace(/-/g, " ") : ""}`;
+    const s = String(slug).replace(/-/g, " ");
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
   function hash(s) {   // FNV-1a: a short, stable id for a practice question
     let h = 0x811c9dc5;
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
@@ -219,7 +227,7 @@
     return n;
   }
 
-  const api = { slugify, classSlug, hash, markdown, toMd, fromMd, anchorStroke, placeStroke, cleanAnchor, material, sourceText, searchNote,
+  const api = { slugify, classSlug, className, hash, markdown, toMd, fromMd, anchorStroke, placeStroke, cleanAnchor, material, sourceText, searchNote,
     questionId, mark, cleanLog, mergeLogs, practiceOrder, practiceCounts };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.NoteLogic = api;

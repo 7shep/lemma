@@ -11,7 +11,7 @@
 }
 * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 body, main.wrap, main.wrap.bleed, .pages { background: #fff; margin: 0; padding: 0; max-width: none; }
-header.top, .live, .notebar, .srcs, .toolbar, dialog, .notice, main > a, .no-print,
+header.top, .live, .notebar, .outline, .srcs, .toolbar, dialog, .notice, main > a, .no-print,
 .widget .wg-controls, .widget .wg-row { display: none !important; }
 .sheet { margin: 0 auto; max-width: none; box-shadow: none; border-radius: 0; background: none; }
 .sheet.own { min-height: 0; }

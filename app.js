@@ -318,9 +318,38 @@ function showNotice(box, err, kind = "error") {
   box.append(d);
 }
 
-function backLink(href, label) {
-  return el("a", { class: "linkbtn", href, "aria-label": `Back to ${label}` }, `← ${label}`);
+const ICONS = {
+  back: "M15 5l-7 7 7 7", clip: "M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.4a1.6 1.6 0 0 1-2.3-2.3L14.500 7.500",
+  plus: "M12 5v14M5 12h14", check: "M5 13l5 5L20 7", cross: "M6 6l12 12M18 6L6 18",
+};
+function icon(name) {
+  const NS = "http://www.w3.org/2000/svg", s = document.createElementNS(NS, "svg"), p = document.createElementNS(NS, "path");
+  s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", "icon"); s.setAttribute("aria-hidden", "true");
+  p.setAttribute("d", ICONS[name]);
+  s.append(p);
+  return s;
 }
+
+function backLink(href, label) {
+  return el("a", { class: "linkbtn back", href, "aria-label": `Back to ${label}` }, icon("back"), label);
+}
+
+// Each class keeps one colour on this device, on its tile, its page and its notes. All are dark enough for white text.
+const TONES = ["#1F6F54", "#2B4FB5", "#A63D1A", "#7A3E8E", "#0E6B7C", "#9B2C55", "#4A5568", "#5E6A14"];
+function tone(cls) {
+  if (!cls) return "";
+  let map = {};
+  try { map = JSON.parse(localStorage.getItem("lemma.tones")) || {}; } catch { /* start again */ }
+  if (!Number.isInteger(map[cls])) {
+    const used = Object.values(map), times = TONES.map((_, i) => used.filter((u) => u === i).length);
+    map[cls] = times.indexOf(Math.min(...times));
+    try { localStorage.setItem("lemma.tones", JSON.stringify(map)); } catch { /* storage full: the colour is only for now */ }
+  }
+  return TONES[map[cls] % TONES.length];
+}
+function tint(node, cls) { if (cls) node.style.setProperty("--tone", tone(cls)); else node.style.removeProperty("--tone"); return node; }
+
+const shortDate = (slug) => { const d = new Date(slug.slice(0, 10) + "T12:00"); return isNaN(d) ? "" : d.toLocaleDateString([], { month: "short", day: "numeric" }); };
 
 // A small form in a dialog. fields is DOM; submit() may throw, and its error is shown in the dialog.
 function ask(title, fields, action, submit) {
@@ -360,7 +389,7 @@ function newBlank(classes, cls) {
 // Nothing is chosen for you: a preselected class is how notes end up in the wrong folder.
 function classSelect(classes, cls) {
   return el("select", {}, el("option", { value: "", disabled: true, selected: !cls }, classes.length ? "Pick a class" : "No classes yet"),
-    ...classes.map((c) => el("option", { value: c, selected: c === cls }, c)));
+    ...classes.map((c) => el("option", { value: c, selected: c === cls }, N.className(c))));
 }
 
 function setScreen(...nodes) { exportBtn.hidden = true; app.replaceChildren(...nodes.filter(Boolean)); }   // replaceChildren(null) would print "null"
@@ -391,9 +420,10 @@ async function route() {
   }
   const r = parseRoute();
   app.classList.toggle("bleed", r.name === "note");
-  if (r.name === "class") { crumb.textContent = r.cls; return renderClass(r.cls, seq); }
-  if (r.name === "note") { crumb.textContent = r.cls; return renderNote(r.cls, r.slug, seq); }
-  if (r.name === "practice") { crumb.textContent = r.cls; return renderPractice(r.cls, r.slug, seq); }
+  if (r.name === "class") { crumb.replaceChildren(); return renderClass(r.cls, seq); }
+  if (r.name === "note" || r.name === "practice") crumb.replaceChildren(el("a", { href: classHref(r.cls) }, N.className(r.cls)));
+  if (r.name === "note") return renderNote(r.cls, r.slug, seq);
+  if (r.name === "practice") return renderPractice(r.cls, r.slug, seq);
   crumb.textContent = "";
   return renderHome(seq);
 }
@@ -508,35 +538,36 @@ async function moveOldDraft() {
 function recLabel(rec) {
   const words = rec.text ? rec.text.split(/\s+/).filter(Boolean).length : 0;
   const when = new Date(rec.started).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  return `${when} · ${rec.bytes ? `${clock(rec.seconds)}, ${Math.max(0.1, rec.bytes / 1048576).toFixed(1)} MB` : `about ${words} words`}`;
+  return `${when}, ${rec.bytes ? `${clock(rec.seconds)} long, ${Math.max(0.1, rec.bytes / 1048576).toFixed(1)} MB` : `about ${words} words`}`;
 }
 const recExt = (rec) => (/mp4|m4a|aac/.test(rec.mime) ? "m4a" : "webm");
 
 function renderHome(seq) {
+  const canRecord = Recorder.supported();
   let attached = [];   // {file} or {rec, useText}
   let classes = [];
   const homeBox = el("div"), recBox = el("div"), composeBox = el("div", { "aria-live": "polite" });
 
-  const recBtn = el("button", { class: "recbtn", type: "button", "aria-label": "Start lecture", disabled: !!recorder.rec, onclick: async () => {
+  const recBtn = el("button", { class: "recbtn", type: "button", disabled: !!recorder.rec, onclick: async () => {
     showNotice(homeBox, "Waiting for the microphone. If your browser asks, choose Allow. If this message stays, reload the page.", "info");
     recBtn.disabled = true;
     try { await startRecording(sel.value); showNotice(homeBox, null); } catch (e) { recBtn.disabled = false; showNotice(homeBox, e); }
-  } }, el("span", { "aria-hidden": "true" }));
-  const ta = el("textarea", { id: "ta", rows: "5", placeholder: "Paste a lecture transcript, or type a topic such as Dijkstra's algorithm" });
+  } }, el("span", { "aria-hidden": "true" }), "Record lecture");
+  const ta = el("textarea", { id: "ta", rows: "7", "aria-label": "Transcript, topic, or your own notes", placeholder: "Type a topic, paste a transcript, or add your own notes. You can also record the lecture or add its slides below." });
   let sel = classSelect([], "");
   const selBox = el("div", {}, el("label", { for: "cls" }, "Class"), sel);
-  const ttl = el("input", { id: "ttl", autocomplete: "off", placeholder: "Optional, e.g. Heaps and priority queues" });
+  const ttl = el("input", { id: "ttl", autocomplete: "off", placeholder: "Optional" });
   const fileIn = el("input", { id: "file", type: "file", multiple: true, class: "sr-only", accept: UPLOAD_EXTS.map((x) => "." + x).join(",") + ",audio/mp4,audio/x-m4a", onchange: () => addFiles() });
   const chips = el("ul", { class: "chips" });
   const make = el("button", { class: "btn primary", type: "button", onclick: () => makeNotes() }, "Make notes");
-  const compose = el("section", { class: "card compose", "aria-label": "Make notes" },
-    el("label", { for: "file" }, "Slides, documents and recordings"),
-    chips,
-    el("label", { class: "btn filebtn", for: "file" }, "Add files"), fileIn,
-    el("p", { class: "hint" }, "Add the slides and the recording together and Lemma writes one note from both. PDF, .docx, .pptx up to 40 MB; .m4a (Voice Memos), .mp3, .wav up to 200 MB."),
-    el("label", { for: "ta" }, "Transcript, topic, or your own notes"), ta,
-    el("div", { class: "row" }, selBox, el("div", {}, el("label", { for: "ttl" }, "Title"), ttl), make),
-    composeBox);
+  const compose = el("section", { class: "pad", "aria-label": "New note" },
+    el("div", { class: "padtop" }, selBox, el("div", { class: "wide" }, el("label", { for: "ttl" }, "Title"), ttl),
+      el("div", { class: "date" }, el("span", {}, "Date"), el("b", {}, new Date().toLocaleDateString([], { month: "short", day: "numeric" })))),
+    el("div", { class: "padbody" }, chips, ta),
+    el("div", { class: "padfoot" }, canRecord ? recBtn : null,
+      el("label", { class: "btn filebtn", for: "file" }, icon("clip"), "Add files"), fileIn, make));
+  const paintTone = () => tint(compose, sel.value);
+  selBox.addEventListener("change", paintTone);
   const folders = el("div", { class: "folders" });
   const folderBox = el("div", { "aria-live": "polite" });
   const results = el("div", { "aria-live": "polite" });
@@ -547,6 +578,7 @@ function renderHome(seq) {
     next.id = "cls";
     sel.replaceWith(next);
     sel = next;
+    paintTone();
   }
   sel.id = "cls";
 
@@ -579,7 +611,7 @@ function renderHome(seq) {
     if (attached.some((a) => a.rec && a.rec.id === rec.id)) return;
     if (attached.length >= MAX_FILES) return showNotice(composeBox, `A note can use up to ${MAX_FILES} files.`);
     attached.push({ rec, useText: !rec.bytes });
-    if (rec.cls && !sel.value && classes.includes(rec.cls)) sel.value = rec.cls;
+    if (rec.cls && !sel.value && classes.includes(rec.cls)) { sel.value = rec.cls; paintTone(); }
     paintChips();
     compose.scrollIntoView({ block: "nearest" });
   }
@@ -647,27 +679,25 @@ function renderHome(seq) {
       if (seq !== routeSeq) return;
       setClasses(list, chosen);
       folderBox.replaceChildren(...(list.length ? [] : [el("p", { class: "hint" }, "No classes yet. Add your first one.")]));
-      folders.replaceChildren(...list.map((name, i) => el("a", { class: `folder tone-${i % 5}`, href: classHref(name) },
-        el("span", { class: "shape", "aria-hidden": "true" }), el("b", {}, name))));
+      folders.replaceChildren(...list.map((name) => {
+        const [, dept, num] = N.className(name).match(/^([A-Z]{2,5}) (\d{3}[A-Z]?)$/) || [];
+        return tint(el("a", { class: "folder", href: classHref(name) }, ...(num ? [dept + " ", el("b", {}, num)] : [N.className(name)])), name);
+      }));
       paintRecs();
     } catch (e) {
       if (seq === routeSeq) { showNotice(folderBox, e); paintRecs(); }
     }
   }
 
-  const canRecord = Recorder.supported();
   if (!canRecord) showNotice(homeBox, "This browser can't record. Record with another app and add the file below.", "info");
   if (alertHome) { showNotice(homeBox, alertHome); alertHome = ""; }
-  const hero = el("section", { class: "card hero", "aria-label": "Record" }, canRecord ? recBtn : null,
-    el("div", {}, el("h1", {}, "Start lecture"),
-      el("p", {}, "Lemma records the audio and saves it on this device as it goes. Keep this page open and the screen on.")));
-
   paintChips();
-  setScreen(hero, homeBox, recBox,
-    el("h2", { class: "section" }, "Make notes"), compose,
+  setScreen(el("h1", { class: "page-title" }, "New note"), compose, composeBox, homeBox,
+    el("p", { class: "hint" }, "Everything on the pad becomes one note. PDF, Word and PowerPoint can be 40 MB, audio 200 MB. Recordings are saved on this device as you go; keep this page open."),
+    recBox,
     el("div", { class: "sectionbar" }, el("h2", { class: "section" }, "Classes"),
-      el("button", { class: "btn", type: "button", onclick: () => newBlank(classes, sel.value) }, "New blank note"),
-      el("button", { class: "btn", type: "button", onclick: () => newClass((cls) => loadClasses(cls)) }, "New class")),
+      el("button", { class: "btn", type: "button", onclick: () => newBlank(classes, sel.value) }, icon("plus"), "New blank note"),
+      el("button", { class: "btn", type: "button", onclick: () => newClass((cls) => loadClasses(cls)) }, icon("plus"), "New class")),
     searchBox("Search every class", results, () => classes, seq), results,
     folderBox, folders);
   moveOldDraft().then(() => loadClasses());
@@ -691,7 +721,7 @@ function searchBox(label, results, classesOf, seq) {
       if (mine !== run || seq !== routeSeq) return;
       results.replaceChildren(hits.length ? el("ul", { class: "list results" }, hits.slice(0, 30).map(({ n, hit }) => el("li", {},
         el("a", { href: noteHref(n.cls, n.slug) }, n.title),
-        el("span", { class: "meta" }, `${n.cls} · ${n.slug.slice(0, 10)}`),
+        el("span", { class: "meta" }, `${N.className(n.cls)}, ${shortDate(n.slug)}`),
         hit.snippet ? el("p", { class: "snippet" }, hit.where ? el("b", {}, hit.where + ": ") : null, hit.snippet) : null)))
         : el("p", { class: "hint" }, `Nothing found for "${q}".`));
     } catch (e) { if (mine === run) showNotice(results, e); }
@@ -704,15 +734,15 @@ function searchBox(label, results, classesOf, seq) {
 async function renderClass(cls, seq) {
   const body = el("div", { "aria-live": "polite" }, el("p", { class: "hint" }, "Loading notes…"));
   const bar = el("div", { class: "actionbar" }), results = el("div", { "aria-live": "polite" });
-  setScreen(el("div", {}, backLink("#/", "Classes"), el("h1", { class: "page-title" }, cls)), bar, body);
-  const blank = el("button", { class: "btn", type: "button", onclick: () => newBlank([cls], cls) }, "New blank note");
+  setScreen(el("div", {}, backLink("#/", "Classes"), tint(el("h1", { class: "classhead" }, N.className(cls)), cls)), bar, body);
+  const blank = el("button", { class: "btn", type: "button", onclick: () => newBlank([cls], cls) }, icon("plus"), "New blank note");
   bar.append(blank);
   try {
     const [notes, log] = await Promise.all([listNotes(cls), readLog(cls)]);
     if (seq !== routeSeq) return;
     body.replaceChildren();
     if (!notes.length) {
-      body.append(el("p", { class: "hint" }, `No Lemma notes in ${cls} yet. Start a lecture from home, or add a file there.`));
+      body.append(el("p", { class: "hint" }, `No notes in ${N.className(cls)} yet. Go to Classes to record a lecture or add its slides.`));
       return;
     }
     const cards = notes.flatMap(cardsOf), n = N.practiceCounts(cards, log);
@@ -721,13 +751,13 @@ async function renderClass(cls, seq) {
     if (ready.length > 1) blank.before(el("button", { class: "btn", type: "button", onclick: () => newReview(cls, ready) }, "Exam review"));
     const labels = { pending: "Writing…", done: "Ready", failed: "Failed", unreadable: "Unreadable" };
     const kinds = { review: "Review", blank: "My note" };
-    body.append(searchBox(`Search ${cls}`, results, () => [cls], seq), results, el("ul", { class: "list" }, notes.map((x) => {
+    body.append(searchBox(`Search ${N.className(cls)}`, results, () => [cls], seq), results, el("ul", { class: "list" }, notes.map((x) => {
       const c = N.practiceCounts(cardsOf(x), log);
       return el("li", {},
+        el("span", { class: "meta date" }, shortDate(x.slug)),
         el("a", { href: noteHref(cls, x.slug) }, x.title),
         c.total ? el("span", { class: "meta" }, `${c.got}/${c.total} right`) : null,
-        el("span", { class: `badge ${x.status}` }, (x.status === "done" && kinds[x.note.kind]) || labels[x.status]),
-        el("span", { class: "meta date" }, x.slug.slice(0, 10)));
+        x.status !== "done" || kinds[x.note.kind] ? el("span", { class: `badge ${x.status}` }, x.status === "done" ? kinds[x.note.kind] : labels[x.status]) : null);
     })));
   } catch (e) {
     if (seq === routeSeq) showNotice(body, e);
@@ -740,7 +770,7 @@ function newReview(cls, ready) {
   const all = el("button", { class: "linkbtn", type: "button", onclick: () => { const on = !boxes.every((b) => b.checked); boxes.forEach((b) => { b.checked = on; }); } }, "Select all / none");
   ask("Exam review", [el("p", { class: "hint" }, "One sheet from the lectures you pick, with mixed practice questions."),
     el("label", { for: "revtitle" }, "Title"), title,
-    el("div", { class: "picks" }, ready.map((n, i) => el("label", { class: "check" }, boxes[i], `${n.title} · ${n.slug.slice(5, 10)}`))), all], "Write review", async () => {
+    el("div", { class: "picks" }, ready.map((n, i) => el("label", { class: "check" }, boxes[i], `${n.title}, ${shortDate(n.slug)}`))), all], "Write review", async () => {
     const from = boxes.filter((b) => b.checked).map((b) => b.value).reverse();   // oldest first, in teaching order
     if (!from.length) throw new Error("Pick at least one lecture.");
     if (from.length > 40) throw new Error("Pick up to 40 lectures.");
@@ -792,7 +822,7 @@ async function requestPractice(cls, slug, missed) {
 }
 
 async function renderPractice(cls, slug, seq) {
-  const back = slug ? backLink(noteHref(cls, slug), "Note") : backLink(classHref(cls), cls);
+  const back = slug ? backLink(noteHref(cls, slug), "Back to the note") : backLink(classHref(cls), N.className(cls));
   const body = el("div", {}, el("p", { class: "hint" }, "Loading questions…"));
   setScreen(back, body);
   let log, cards, title;
@@ -802,16 +832,16 @@ async function renderPractice(cls, slug, seq) {
     log = l;
     const from = slug ? notes.filter((n) => n.slug === slug) : notes;
     cards = from.flatMap(cardsOf);
-    title = slug && from[0] ? from[0].title : cls;
+    title = slug && from[0] ? from[0].title : N.className(cls);
   } catch (e) { if (seq === routeSeq) showNotice(body, e); return; }
   if (!cards.length) return body.replaceChildren(el("p", { class: "hint" }, "No practice questions here yet."));
 
-  let queue = [], at = 0, missedNow = [], dirty = false;
+  let queue = [], at = 0, missedNow = [], marked = [], dirty = false;
   leave = () => { if (dirty) pushLog(cls).catch(() => {}); };   // kept on this device either way
 
   function menu() {
     const c = N.practiceCounts(cards, log);
-    const start = (list) => () => { queue = N.practiceOrder(list, log); at = 0; missedNow = []; show(); };
+    const start = (list) => () => { queue = N.practiceOrder(list, log); at = 0; missedNow = []; marked = []; show(); };
     const missed = cards.filter((x) => log[x.id] && log[x.id].last === "missed"), fresh = cards.filter((x) => !log[x.id]);
     body.replaceChildren(el("h1", { class: "page-title" }, "Practice: " + title),
       el("div", { class: "card" },
@@ -832,20 +862,21 @@ async function renderPractice(cls, slug, seq) {
     const grade = (right) => () => {
       log = N.mark(log, id, right, new Date().toISOString());
       dirty = true;
+      marked.push(right);
       if (!right) missedNow.push(queue[at]);
       try { localStorage.setItem(logKey(cls), JSON.stringify(N.mergeLogs(localLog(cls), log))); } catch { /* storage full */ }
       at++;
       show();
     };
-    const marks = el("div", { class: "actionbar", hidden: true },
-      el("button", { class: "btn", type: "button", onclick: grade(false) }, "Missed it"),
-      el("button", { class: "btn primary", type: "button", onclick: grade(true) }, "Got it"));
+    const marks = el("div", { class: "grade", hidden: true },
+      el("button", { class: "btn miss", type: "button", onclick: grade(false) }, icon("cross"), "Missed it"),
+      el("button", { class: "btn got", type: "button", onclick: grade(true) }, icon("check"), "Got it"));
     const reveal = el("button", { class: "btn primary", type: "button", onclick: () => { answer.hidden = marks.hidden = false; reveal.hidden = true; marks.lastChild.focus({ preventScroll: true }); } }, "Show answer");
     body.replaceChildren(
       el("div", { class: "qtop" }, el("span", {}, `Question ${at + 1} of ${queue.length}`),
         el("a", { href: noteHref(cls, from) }, q.section ? `${lecture}: ${q.section}` : lecture)),
-      el("progress", { max: queue.length, value: at, "aria-label": "Progress" }),
-      el("article", { class: "card question" }, rich(q.question), hint, answer),
+      el("div", { class: "pips", "aria-hidden": "true" }, queue.map((_, i) => el("i", { class: i === at ? "now" : i > at ? "" : marked[i] ? "got" : "missed" }))),
+      el("article", { class: "question" }, rich(q.question), hint, answer),
       el("div", { class: "actionbar" }, reveal), marks);
     window.scrollTo(0, 0);
   }
@@ -863,7 +894,7 @@ async function renderPractice(cls, slug, seq) {
       again.length ? el("div", { class: "card" }, el("p", {}, el("b", {}, "Look at these again")),
         el("ul", {}, again.map((c) => el("li", {}, el("a", { href: noteHref(cls, c.slug) }, c.q.section ? `${c.title}: ${c.q.section}` : c.title))))) : null,
       el("div", { class: "actionbar" },
-        again.length ? el("button", { class: "btn primary", type: "button", onclick: () => { queue = again; at = 0; missedNow = []; show(); } }, "Retry the missed ones") : null,
+        again.length ? el("button", { class: "btn primary", type: "button", onclick: () => { queue = again; at = 0; missedNow = []; marked = []; show(); } }, "Retry the missed ones") : null,
         el("button", { class: "btn", type: "button", onclick: menu }, "Back to the list"),
         bySlug ? more : null), box].filter(Boolean));
   }
@@ -875,29 +906,29 @@ async function renderPractice(cls, slug, seq) {
 
 async function renderNote(cls, slug, seq) {
   const path = `classes/${cls}/lemma/${slug}.json`;
-  setScreen(el("div", { class: "pad" }, backLink(`#/c/${encodeURIComponent(cls)}`, cls), el("p", { class: "hint" }, "Loading…")));
+  setScreen(el("div", { class: "pad" }, backLink(classHref(cls), N.className(cls)), el("p", { class: "hint" }, "Loading…")));
   let file;
   try {
     file = await readFile(path);
   } catch (e) {
-    if (seq === routeSeq) setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls), errorNode(e));
+    if (seq === routeSeq) setScreen(backLink(classHref(cls), N.className(cls)), errorNode(e));
     return;
   }
   if (seq !== routeSeq) return;
   if (!file) {
-    return setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls), el("p", { class: "hint" }, "This note doesn't exist (any more)."));
+    return setScreen(backLink(classHref(cls), N.className(cls)), el("p", { class: "hint" }, "This note doesn't exist (any more)."));
   }
   let note;
   try { note = JSON.parse(file.text); } catch {
-    return setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls), errorNode("This note file isn't valid JSON."));
+    return setScreen(backLink(classHref(cls), N.className(cls)), errorNode("This note file isn't valid JSON."));
   }
   if (!note || typeof note !== "object") {
-    return setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls), errorNode("This note file has no content."));
+    return setScreen(backLink(classHref(cls), N.className(cls)), errorNode("This note file has no content."));
   }
   if (note.status === "done" || note.todo === "practice") return renderDone(cls, slug, note, seq);
   if (note.status === "pending") return renderPending(cls, slug, note, seq);
   if (note.status === "failed") return renderFailed(cls, slug, note, seq);
-  setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls), errorNode("This note has a status Lemma doesn't know."));
+  setScreen(backLink(classHref(cls), N.className(cls)), errorNode("This note has a status Lemma doesn't know."));
 }
 
 function errorNode(err) {
@@ -930,7 +961,7 @@ function renderPending(cls, slug, note, seq) {
       : from.length ? `Lemma is reading ${from.join(" and ")} and writing the notes. This usually takes a few minutes.`
         : "Lemma is writing your notes. This usually takes a minute or two."),
     el("p", { class: "hint" }, "This page checks for updates every 10 seconds. You can leave it."));
-  setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls), box);
+  setScreen(backLink(classHref(cls), N.className(cls)), box);
   let timer = null;
   const poll = async () => {
     timer = null;
@@ -977,7 +1008,7 @@ function renderFailed(cls, slug, note, seq) {
     }
   } }, "Retry");
   const transcript = typeof note.transcript === "string" ? note.transcript : "";
-  setScreen(backLink(`#/c/${encodeURIComponent(cls)}`, cls),
+  setScreen(backLink(classHref(cls), N.className(cls)),
     el("h1", { class: "page-title" }, noteTitle(note, slug)),
     el("div", { class: "notice", role: "alert", "data-kind": "error" },
       "Lemma couldn't write these notes: ", el("b", {}, String(note.error || "unknown error"))),
@@ -1207,10 +1238,10 @@ function renderDone(cls, slug, note, seq) {
     const from = sourceLine(cls, note, s.sources);
     if (from) sheet0.append(from);
   }
-  const sheets = el("div", { class: "pages" }, sheet0);
+  const bar = tint(el("div", { class: "notebar" }, backLink(classHref(cls), N.className(cls))), cls);
+  const sheets = el("div", { class: "pages" }, outline(sheet0), bar, sheet0);
   const toolbar = el("div", { class: "toolbar", role: "toolbar", "aria-label": "Writing tools" });
   const noticeBox = el("div", { "aria-live": "polite" });
-  const bar = el("div", { class: "notebar" }, backLink(classHref(cls), cls));
   const questions = cardsOf({ slug, status: "done", title: "", note }).length, writing = note.todo === "practice";
   if (questions) bar.append(el("a", { class: "btn primary", href: `#/p/${encodeURIComponent(cls)}/${encodeURIComponent(slug)}` }, `Practice (${questions})`));
   else if (!writing) {
@@ -1227,7 +1258,7 @@ function renderDone(cls, slug, note, seq) {
     typed = el("div");
     sheet0.append(typed);
   }
-  setScreen(bar, noticeBox, toolbar, sheets);
+  setScreen(noticeBox, toolbar, sheets);
   for (const d of widgets) window.mountWidget(d);   // widgets.js / vectors.js: DOMContentLoaded would not see this dynamic content
   renderMath(sheet0);
   exportBtn.hidden = false;   // only a finished note can be exported
@@ -1245,6 +1276,24 @@ function renderDone(cls, slug, note, seq) {
   const prev = leave;
   leave = () => { finishEdit = null; editor.close(); if (prev) prev(); };
   editor.load().then(() => { edit.disabled = false; }).catch((e) => { if (seq === routeSeq) showNotice(noticeBox, e); });
+}
+
+// Jump list beside a long note, on screens with room for it. The part you are reading is marked.
+function outline(sheet) {
+  const heads = [...sheet.querySelectorAll("h2")];
+  if (heads.length < 3) return "";
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const items = heads.map((h) => el("button", { type: "button", onclick: () => h.scrollIntoView({ behavior: calm ? "auto" : "smooth" }) }, h.textContent.replace(/\$/g, "")));
+  const nav = el("nav", { class: "outline", "aria-label": "In this note" }, items);
+  const mark = () => {
+    if (!nav.isConnected) return document.removeEventListener("scroll", mark);
+    let at = 0;
+    heads.forEach((h, i) => { if (h.getBoundingClientRect().top < innerHeight * 0.35) at = i; });
+    items.forEach((b, i) => { if (i === at) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current"); });
+  };
+  document.addEventListener("scroll", mark, { passive: true });
+  requestAnimationFrame(mark);
+  return nav;
 }
 
 let finishEdit = null;   // shows a typed note's finished text, so an export never prints the text box
@@ -1421,21 +1470,18 @@ function openInk(cls, slug, sheets, sheet0, toolbar, noticeBox) {
   let pan = null, penAt = 0, prevAnchor = null, blocked = false;
 
   /* toolbar */
-  const penBtn = el("button", { class: "tool", type: "button", "aria-pressed": "false", title: "Pen (tap again to put it down and use the text and sliders)", onclick: () => pickTool("pen") }, "Pen");
   const eraseBtn = el("button", { class: "tool", type: "button", "aria-pressed": "false", title: "Eraser: wipes whole strokes", onclick: () => pickTool("eraser") }, "Eraser");
-  const swatches = COLORS.map(([name, hex]) => el("button", { class: "sw", type: "button", "aria-label": `${name} ink`, "aria-pressed": "false", style: `background:${hex}`,
-    onclick: () => { ink.color = hex; ink.tool = "pen"; paintTools(); } }));
+  const swatches = COLORS.map(([name, hex]) => el("button", { class: "pen", type: "button", "aria-label": `${name} pen`, title: `${name} pen (tap again to put it down)`, "aria-pressed": "false", style: `--c:${hex}`,
+    onclick: () => { if (ink.tool === "pen" && ink.color === hex) ink.tool = null; else { ink.color = hex; ink.tool = "pen"; } paintTools(); } }));
   const undoBtn = el("button", { class: "tool", type: "button", "aria-label": "Undo last stroke", onclick: () => undo() }, "Undo");
   const status = el("span", { class: "savestate", role: "status" }, "");
   toolbar.replaceChildren(
-    el("div", { class: "group" }, penBtn, eraseBtn),
-    el("div", { class: "group", role: "group", "aria-label": "Ink colour" }, ...swatches),
-    undoBtn, status);
+    el("div", { class: "pens", role: "group", "aria-label": "Pens" }, ...swatches),
+    eraseBtn, undoBtn, status);
 
   function pickTool(t) { ink.tool = ink.tool === t ? null : t; paintTools(); }
 
   function paintTools() {
-    penBtn.setAttribute("aria-pressed", String(ink.tool === "pen"));
     eraseBtn.setAttribute("aria-pressed", String(ink.tool === "eraser"));
     COLORS.forEach(([, hex], i) => swatches[i].setAttribute("aria-pressed", String(ink.color === hex && ink.tool === "pen")));
     for (const cv of canvases) if (cv) cv.className = "ink" + (ink.tool ? " " + ink.tool : "");

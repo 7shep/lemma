@@ -58,6 +58,10 @@ The model returns only data, and code does the maths. It picks a fixed type, or 
 
 Markdown is also handled twice: `render_markdown` in `notebook.py` produces the HTML, and `app.js` filters it through `SAFE_TAGS`, so a new tag has to be added there.
 
+### Look
+
+`static/app.css` styles the web app as an engineering pad. Green gridded paper is only for notes; a class's colour comes from `tone()` in `app.js` and is set as `--tone`; red is for recording and missed questions; yellow marks where you are.
+
 ### Browser data
 
 Lectures and ink can't be redone, so the app prefers keeping two versions over losing one: recordings go to IndexedDB as they happen (`static/device.js`), ink and typed text to localStorage on every change, and a GitHub file that can't be read is never saved over. The Contents API returns no content for files over 1 MB; `readFile` handles that.

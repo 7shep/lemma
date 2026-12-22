@@ -36,7 +36,8 @@ Both write `out/<input-stem>.html` and print its absolute path. Open that file i
 - `static/widgets.js` / `static/widgets.css`: draws those widgets; `mountWidget(el)` is the entry point
 - `static/notelogic.js`: pure logic for the web app (typed Markdown, ink placement, sources, search, practice order)
 - `static/device.js`: IndexedDB storage and the lecture recorder
-- `static/style.css`: page styling
+- `static/app.css`: how the web app looks
+- `static/style.css`: styling for the standalone page `notebook.py` writes
 - `examples/`: a lecture excerpt and a hand-written reply for it, plus `widget-tour` (one of every widget; `py notebook.py examples/widget-tour.txt --response examples/widget-tour.response.json`)
 - `tests/`: unit tests
 - `eval/assumption_test.py`: the 10-case check that Claude picks the right widget and numbers from short snippets (`py eval/assumption_test.py`, scored 10/10 on 2026-12-17; uses your subscription)
@@ -63,7 +64,7 @@ py lemma_action.py <notes_root> --response <file.json>   # offline, with a saved
 
 ## Export to PDF
 
-On a finished note, **Export** (top right) opens the print dialog; choose **Save as PDF**. Cmd+P gives the same result. `static/print.css` leaves out the app's buttons and sliders and keeps the text, formulas, diagrams and ink; stepped diagrams still on step 0 are shown at their last step.
+On a finished note, **Save as PDF** (top right) opens the print dialog; choose **Save as PDF** there too. Cmd+P gives the same result. `static/print.css` leaves out the app's buttons and sliders and keeps the text, formulas, diagrams and ink; stepped diagrams still on step 0 are shown at their last step.
 
 ## Making a note from slides and recordings
 
